@@ -1209,6 +1209,10 @@ internal fun MemberDetailPageContent(
                     storedServerId == activeServerId
             }
             ?.third
+    val scopedMachineViewer =
+        runtimeAccountUsageViewer?.takeIf {
+            statusLookupServerId != null && statusLookupServerId == activeServerId
+        }
     // Task #137: read-only runtime account usage for the agent's Runtime Config chip. Only
     // routes that allow private agent surfaces get a server id; the server still decides
     // access (403 hides the entry).
@@ -1231,7 +1235,7 @@ internal fun MemberDetailPageContent(
             )
         }
     val runtimeAccountUsageAccess =
-        remember(provider.runtimeAccountUsageStore, provider.computersStore, runtimeAccountUsageOwner, statusLookupServerId, runtimeAccountUsageOwnerTracker, runtimeAccountUsageViewer, runtimeAuthHost, computerUpgradeHost) {
+        remember(provider.runtimeAccountUsageStore, provider.computersStore, runtimeAccountUsageOwner, statusLookupServerId, runtimeAccountUsageOwnerTracker, scopedMachineViewer, runtimeAuthHost, computerUpgradeHost) {
             provider.runtimeAccountUsageStore?.let { store ->
                 MembersRuntimeAccountUsageAccess(
                     store = store,
@@ -1239,7 +1243,7 @@ internal fun MemberDetailPageContent(
                     serverId = statusLookupServerId,
                     onIdentityChanged = { routeScope.launch { runtimeAccountUsageOwnerTracker.invalidate() } },
                     log = { message -> bridge.log(message) },
-                    viewer = runtimeAccountUsageViewer,
+                    viewer = scopedMachineViewer,
                     auth = runtimeAuthHost,
                     computersStateFlow = provider.computersStore.state,
                     computerUpgrade = computerUpgradeHost,
@@ -1365,12 +1369,44 @@ internal fun MemberDetailPageContent(
                                     profileGeneration = agentDetailStoreState.detailProfileGeneration
                                 )
                             }
+                    val canLoadAgentRuntimeModels =
+                        membersAgentCanEditMachineResource(
+                            serverId = statusLookupServerId,
+                            machineId = agentMachineId,
+                            viewer = scopedMachineViewer,
+                            owner = runtimeAccountUsageOwner,
+                            computersState = computersState,
+                        )
+                    var agentRuntimeModelBlocked by remember(
+                        memberIdentity,
+                        statusLookupServerId,
+                        runtimeAccountUsageOwner,
+                        scopedMachineViewer,
+                        canLoadAgentRuntimeModels,
+                    ) {
+                        mutableStateOf<Set<Pair<String, String>>>(emptySet())
+                    }
+                    val latestRuntimeModelsMemberIdentity by rememberUpdatedState(memberIdentity)
+                    val latestRuntimeModelsActiveServerId by rememberUpdatedState(activeServerId)
+                    val latestRuntimeModelsMachineId by rememberUpdatedState(agentMachineId)
                     val loadAgentRuntimeModels: (String, Boolean) -> Unit = { runtime, force ->
                         val key = agentMachineId?.trim().orEmpty() to runtime.trim()
                         val serverId = statusLookupServerId?.trim().orEmpty()
-                        if (serverId.isNotBlank() && key.first.isNotBlank() && key.second.isNotBlank() &&
-                            (force || (key !in agentRuntimeModelCatalogs && key !in agentRuntimeModelLoadsInFlight))
+                        if (
+                            membersAgentShouldLoadRuntimeModels(
+                                canEditMachine = canLoadAgentRuntimeModels,
+                                serverId = serverId,
+                                machineId = key.first,
+                                runtime = key.second,
+                                force = force,
+                                loadedKeys = agentRuntimeModelCatalogs.keys,
+                                inFlightKeys = agentRuntimeModelLoadsInFlight,
+                                blockedKeys = agentRuntimeModelBlocked,
+                            )
                         ) {
+                            if (force && key in agentRuntimeModelBlocked) {
+                                agentRuntimeModelBlocked = agentRuntimeModelBlocked - key
+                            }
                             val requestGeneration = (agentRuntimeOptionRequestGenerations[key] ?: 0L) + 1L
                             agentRuntimeOptionRequestGenerations =
                                 agentRuntimeOptionRequestGenerations + (key to requestGeneration)
@@ -1392,9 +1428,9 @@ internal fun MemberDetailPageContent(
                                         runtime = key.second
                                     )
                                 if (!requestFence.matches(
-                                        identity = memberIdentity,
-                                        activeServerId = activeServerId,
-                                        currentMachineId = agentMachineId,
+                                        identity = latestRuntimeModelsMemberIdentity,
+                                        activeServerId = latestRuntimeModelsActiveServerId,
+                                        currentMachineId = latestRuntimeModelsMachineId,
                                         currentRuntimeId = key.second,
                                         currentProfileGeneration = agentProfileRequestGeneration,
                                         currentGeneration = agentRuntimeOptionRequestGenerations[key] ?: 0L
@@ -1409,13 +1445,15 @@ internal fun MemberDetailPageContent(
                                         )
                                     return@launch
                                 }
-                                // Only the loaded models are kept (read-only runtime rows); a failure
-                                // leaves the key unloaded, so the next request retries it.
+                                // Keep loaded catalogs for read-only model labels; record a raced
+                                // 403 (`NoPermission`) so revisits do not repeat denied probes.
                                 when (result) {
-                                    is DataResult.Content ->
+                                    is DataResult.Content -> {
+                                        agentRuntimeModelBlocked = agentRuntimeModelBlocked - key
                                         if (result.data.models.isNotEmpty()) {
                                             agentRuntimeModelCatalogs = agentRuntimeModelCatalogs + (key to result.data)
                                         }
+                                    }
                                     is DataResult.Empty -> Unit
                                     is DataResult.Error -> {
                                         bridge.log(
@@ -1424,6 +1462,7 @@ internal fun MemberDetailPageContent(
                                         )
                                     }
                                     is DataResult.NoPermission -> {
+                                        agentRuntimeModelBlocked = agentRuntimeModelBlocked + key
                                         bridge.log(
                                             "member_detail_runtime_models_blocked runtime=${key.second} " +
                                                 "code=${result.blocker.code}"
@@ -1704,7 +1743,8 @@ internal fun MemberDetailPageContent(
                                     machineId = selectedAgentDetail.summary?.machineId ?: member.membersComputerId
                                 ),
                             agentRuntimeModelsByRuntime = agentRuntimeModelsByRuntime,
-                            onAgentRuntimeModelsRequest = loadAgentRuntimeModels
+                            onAgentRuntimeModelsRequest = loadAgentRuntimeModels,
+                            canLoadRuntimeModels = canLoadAgentRuntimeModels,
                         ),
                         createAgentFormStore = provider.createAgentFormStore,
                         externalSetupServerUrl = provider.apiEnvironmentStore.current().webUrl,

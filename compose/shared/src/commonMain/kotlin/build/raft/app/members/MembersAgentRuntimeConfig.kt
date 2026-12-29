@@ -342,6 +342,7 @@ internal fun MembersAgentRuntimeConfigSection(
     val agentMachineRuntimes = runtimeModels.agentMachineRuntimes
     val agentRuntimeModelsByRuntime = runtimeModels.agentRuntimeModelsByRuntime
     val onAgentRuntimeModelsRequest = runtimeModels.onAgentRuntimeModelsRequest
+    val canLoadRuntimeModels = runtimeModels.canLoadRuntimeModels
     val runtimeConfigResolution = remember(summary) { summary.toMembersRuntimeConfigResolution() }
     val canonicalRuntimeConfig =
         (runtimeConfigResolution as? MembersAgentRuntimeConfigResolution.Content)?.config
@@ -381,8 +382,12 @@ internal fun MembersAgentRuntimeConfigSection(
         agentProfileEditAuthority?.serverId?.value?.let { createAgentFormStore?.runtimeFormV2Access(it) }
     var runtimeFormV2ErrorFields by remember(member.id.value, editingRuntimeConfig) { mutableStateOf(emptySet<String>()) }
 
-    MemberDetailAfterMotionEffect(canonicalRuntimeId) {
-        canonicalRuntimeId?.let { onAgentRuntimeModelsRequest(it, false) }
+    val resolvedMachineId =
+        (summary?.machineId ?: member.membersComputerId)?.trim()?.takeIf { it.isNotEmpty() }
+    MemberDetailAfterMotionEffect(canonicalRuntimeId, resolvedMachineId, canLoadRuntimeModels) {
+        if (canLoadRuntimeModels) {
+            canonicalRuntimeId?.let { onAgentRuntimeModelsRequest(it, false) }
+        }
     }
 
     // The runtimes this agent may switch to, as this server decides (`GET agents/:id/runtime-options`):

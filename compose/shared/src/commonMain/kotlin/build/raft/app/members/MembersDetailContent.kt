@@ -515,9 +515,6 @@ internal fun MembersDetailContent(
     externalSetupServerUrl: String? = null,
     remoteControls: MembersAgentRemoteControls? = null
 ) {
-    val agentMachineRuntimes = runtimeModels.agentMachineRuntimes
-    val agentRuntimeModelsByRuntime = runtimeModels.agentRuntimeModelsByRuntime
-    val onAgentRuntimeModelsRequest = runtimeModels.onAgentRuntimeModelsRequest
     val humanActorRole = humanRole.humanActorRole
     val humanOwnerCount = humanRole.humanOwnerCount
     val humanAccessMode = humanRole.humanAccessMode
@@ -2110,11 +2107,7 @@ internal fun MembersDetailContent(
                                         MembersAgentProfileTab(
                                             member = member,
                                             detail = detail,
-                                            runtimeModels = MembersAgentRuntimeModelInputs(
-                                                agentMachineRuntimes = agentMachineRuntimes,
-                                                agentRuntimeModelsByRuntime = agentRuntimeModelsByRuntime,
-                                                onAgentRuntimeModelsRequest = onAgentRuntimeModelsRequest
-                                            ),
+                                            runtimeModels = runtimeModels,
                                             createAgentFormStore = createAgentFormStore,
                                             agentProfileEditAuthority = agentProfileEditAuthority,
                                             canManage = canManage,

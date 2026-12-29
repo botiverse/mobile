@@ -1496,7 +1496,8 @@ internal fun MembersAgentProfileStatus(
 internal class MembersAgentRuntimeModelInputs(
     val agentMachineRuntimes: List<String> = emptyList(),
     val agentRuntimeModelsByRuntime: Map<String, SharedCreateAgentRuntimeModelCatalog> = emptyMap(),
-    val onAgentRuntimeModelsRequest: (runtime: String, force: Boolean) -> Unit = { _, _ -> }
+    val onAgentRuntimeModelsRequest: (runtime: String, force: Boolean) -> Unit = { _, _ -> },
+    val canLoadRuntimeModels: Boolean = false,
 )
 
 internal class MembersAgentLifecycleInputs(

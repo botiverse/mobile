@@ -23,8 +23,10 @@ import build.raft.app.members.MembersRuntimeAccountUsageAccess
 import build.raft.app.members.MembersRuntimeAccountUsageOwnerTracker
 import build.raft.app.members.changesRuntimeAccountUsageOwner
 import build.raft.app.members.clearsRuntimeAccountUsageOwnerImmediately
+import build.raft.app.members.membersAgentCanEditMachineResource
 import build.raft.app.members.membersAgentRuntimeUsageCanViewMachine
 import build.raft.app.members.membersAgentRuntimeUsageKey
+import build.raft.app.members.membersAgentShouldLoadRuntimeModels
 import build.raft.app.members.membersRuntimeAccountUsageKey
 import build.raft.app.members.membersRuntimeUsageStatusVariant
 import build.raft.app.members.offersRuntimeAccountUsage
@@ -334,6 +336,321 @@ class MembersAgentRuntimeUsageTest {
         assertEquals("m1", membersAgentRuntimeUsageKey(allowedOverride, "claude", "m1")?.machineId)
     }
 
+    @Test
+    fun canEditMachineResourceHonorsControlledByCurrentUserAndFailsClosedOnStaleState() {
+        val memberViewer = RuntimeAccountUsageViewer(currentUserId = "user-1", canEditMachines = false)
+        val adminViewer = RuntimeAccountUsageViewer(currentUserId = "user-1", canEditMachines = true)
+
+        // Explicit server `controlledByCurrentUser = true` grants access even when older fields are absent.
+        val controlledTrueState =
+            computersState(
+                "s1",
+                sampleMachine(
+                    id = "m1",
+                    attachedByCurrentUser = false,
+                    creatorUserId = "user-other",
+                    controlledByCurrentUser = true,
+                ),
+            )
+        assertTrue(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = memberViewer,
+                owner = owner,
+                computersState = controlledTrueState,
+            ),
+        )
+
+        // Explicit server `controlledByCurrentUser = false` refuses non-admin viewers even if legacy
+        // fields disagree, while admins (`canEditMachines = true`) are still allowed.
+        val controlledFalseState =
+            computersState(
+                "s1",
+                sampleMachine(
+                    id = "m1",
+                    attachedByCurrentUser = true,
+                    creatorUserId = "user-1",
+                    creator = SettingsComputerCreatorSnapshot(id = "user-1", name = "u1", displayName = "U1", avatarUrl = null),
+                    controlledByCurrentUser = false,
+                ),
+            )
+        assertFalse(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = memberViewer,
+                owner = owner,
+                computersState = controlledFalseState,
+            ),
+        )
+        assertTrue(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = adminViewer,
+                owner = owner,
+                computersState = controlledFalseState,
+            ),
+        )
+
+        // Account-switch race: stale `computersState.owner` fails closed even when an explicit
+        // `computer` snapshot (e.g., from AgentProfileV2) is also passed.
+        val attachedMachine = sampleMachine(id = "m1", attachedByCurrentUser = true, creatorUserId = "user-1")
+        val staleOwnerState =
+            SharedComputersState(
+                owner = owner.copy(accountId = "user-prev", sessionGeneration = "gen-prev"),
+                serverSlices = mapOf("s1" to SharedComputersServerSlice(machines = listOf(attachedMachine))),
+            )
+        assertFalse(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = memberViewer,
+                owner = owner,
+                computersState = staleOwnerState,
+                computer = attachedMachine,
+            ),
+        )
+        assertFalse(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = memberViewer,
+                owner = null,
+                computersState = staleOwnerState,
+                computer = attachedMachine,
+            ),
+        )
+
+        // Direct `computer` fallback rejects mismatched machine ids.
+        val otherMachine = sampleMachine(id = "m-other", attachedByCurrentUser = true, creatorUserId = "user-1")
+        assertFalse(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = memberViewer,
+                owner = owner,
+                computersState = null,
+                computer = otherMachine,
+            ),
+        )
+
+        // Unloaded computersState fails closed for non-admin, while admin is allowed immediately.
+        assertFalse(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = memberViewer,
+                owner = owner,
+                computersState = null,
+            ),
+        )
+        assertTrue(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = adminViewer,
+                owner = owner,
+                computersState = null,
+            ),
+        )
+
+        // Revoked Computer (`isComputer = false, controlledByCurrentUser = false`) refuses non-admin,
+        // allows admin.
+        val revokedState =
+            computersState(
+                "s1",
+                sampleMachine(
+                    id = "m1",
+                    isComputer = false,
+                    attachedByCurrentUser = false,
+                    creatorUserId = "user-1",
+                    controlledByCurrentUser = false,
+                ),
+            )
+        assertFalse(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = memberViewer,
+                owner = owner,
+                computersState = revokedState,
+            ),
+        )
+        assertTrue(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = adminViewer,
+                owner = owner,
+                computersState = revokedState,
+            ),
+        )
+
+        // Raw daemon registered by member (`isComputer = false`, only legacy `creatorUserId` matches)
+        // refuses non-admin, allows admin.
+        val rawDaemonState =
+            computersState(
+                "s1",
+                sampleMachine(
+                    id = "m1",
+                    isComputer = false,
+                    attachedByCurrentUser = false,
+                    creatorUserId = "user-1",
+                    creator = null,
+                    controlledByCurrentUser = null,
+                ),
+            )
+        assertFalse(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = memberViewer,
+                owner = owner,
+                computersState = rawDaemonState,
+            ),
+        )
+        assertTrue(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = adminViewer,
+                owner = owner,
+                computersState = rawDaemonState,
+            ),
+        )
+
+        // Loaded snapshot (`hasSnapshot = true`) proving the machine was deleted must not fall back
+        // to a stale `computer` parameter.
+        val deletedSnapshotState =
+            SharedComputersState(
+                owner = owner,
+                serverSlices = mapOf("s1" to SharedComputersServerSlice(machines = emptyList(), hasSnapshot = true)),
+            )
+        assertFalse(
+            membersAgentCanEditMachineResource(
+                serverId = "s1",
+                machineId = "m1",
+                viewer = memberViewer,
+                owner = owner,
+                computersState = deletedSnapshotState,
+                computer = attachedMachine,
+            ),
+        )
+    }
+
+    @Test
+    fun shouldLoadRuntimeModelsGatesOnMachineAuthorityAndSuppressesBlockedRetries() {
+        val key = "m1" to "claude"
+
+        // Never sends without machine edit authority, even on forced retry.
+        assertFalse(
+            membersAgentShouldLoadRuntimeModels(
+                canEditMachine = false,
+                serverId = "s1",
+                machineId = "m1",
+                runtime = "claude",
+                force = false,
+                loadedKeys = emptySet(),
+                inFlightKeys = emptySet(),
+                blockedKeys = emptySet(),
+            ),
+        )
+        assertFalse(
+            membersAgentShouldLoadRuntimeModels(
+                canEditMachine = false,
+                serverId = "s1",
+                machineId = "m1",
+                runtime = "claude",
+                force = true,
+                loadedKeys = emptySet(),
+                inFlightKeys = emptySet(),
+                blockedKeys = emptySet(),
+            ),
+        )
+
+        // Blank ids are rejected.
+        assertFalse(
+            membersAgentShouldLoadRuntimeModels(
+                canEditMachine = true,
+                serverId = " ",
+                machineId = "m1",
+                runtime = "claude",
+                force = false,
+                loadedKeys = emptySet(),
+                inFlightKeys = emptySet(),
+                blockedKeys = emptySet(),
+            ),
+        )
+
+        // Allowed for authorized viewers when unloaded, not in flight, and not 403-blocked.
+        assertTrue(
+            membersAgentShouldLoadRuntimeModels(
+                canEditMachine = true,
+                serverId = "s1",
+                machineId = "m1",
+                runtime = "claude",
+                force = false,
+                loadedKeys = emptySet(),
+                inFlightKeys = emptySet(),
+                blockedKeys = emptySet(),
+            ),
+        )
+
+        // Suppresses duplicate / in-flight / 403-blocked automatic calls.
+        assertFalse(
+            membersAgentShouldLoadRuntimeModels(
+                canEditMachine = true,
+                serverId = "s1",
+                machineId = "m1",
+                runtime = "claude",
+                force = false,
+                loadedKeys = setOf(key),
+                inFlightKeys = emptySet(),
+                blockedKeys = emptySet(),
+            ),
+        )
+        assertFalse(
+            membersAgentShouldLoadRuntimeModels(
+                canEditMachine = true,
+                serverId = "s1",
+                machineId = "m1",
+                runtime = "claude",
+                force = false,
+                loadedKeys = emptySet(),
+                inFlightKeys = setOf(key),
+                blockedKeys = emptySet(),
+            ),
+        )
+        assertFalse(
+            membersAgentShouldLoadRuntimeModels(
+                canEditMachine = true,
+                serverId = "s1",
+                machineId = "m1",
+                runtime = "claude",
+                force = false,
+                loadedKeys = emptySet(),
+                inFlightKeys = emptySet(),
+                blockedKeys = setOf(key),
+            ),
+        )
+
+        // Forced reload bypasses blockedKeys only when still authorized.
+        assertTrue(
+            membersAgentShouldLoadRuntimeModels(
+                canEditMachine = true,
+                serverId = "s1",
+                machineId = "m1",
+                runtime = "claude",
+                force = true,
+                loadedKeys = emptySet(),
+                inFlightKeys = emptySet(),
+                blockedKeys = setOf(key),
+            ),
+        )
+    }
+
     private fun computersState(serverId: String, vararg machines: ComputerSummary): SharedComputersState =
         SharedComputersState(
             serverSlices = mapOf(serverId to SharedComputersServerSlice(machines = machines.toList()))
@@ -344,6 +661,8 @@ class MembersAgentRuntimeUsageTest {
         attachedByCurrentUser: Boolean,
         creatorUserId: String?,
         creator: SettingsComputerCreatorSnapshot? = null,
+        controlledByCurrentUser: Boolean? = null,
+        isComputer: Boolean = true,
     ): ComputerSummary =
         ComputerSummary(
             id = id,
@@ -354,7 +673,7 @@ class MembersAgentRuntimeUsageTest {
             runtimes = listOf("claude", "codex"),
             daemonVersion = "1.0.0",
             computerVersion = "1.0.0",
-            isComputer = true,
+            isComputer = isComputer,
             hostname = "mac-mini",
             os = "darwin",
             description = null,
@@ -362,6 +681,7 @@ class MembersAgentRuntimeUsageTest {
             createdAt = null,
             creatorUserId = creatorUserId,
             attachedByCurrentUser = attachedByCurrentUser,
+            controlledByCurrentUser = controlledByCurrentUser,
             creator = creator,
         )
 

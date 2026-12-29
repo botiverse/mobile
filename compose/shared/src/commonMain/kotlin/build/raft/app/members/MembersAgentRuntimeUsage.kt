@@ -161,16 +161,78 @@ internal fun membersRuntimeAccountUsageKey(
 }
 
 /**
- * Fail-closed machine usage visibility check for [MembersAgentRuntimeUsageChip] (mirrors web
- * `machineRuntimeUsageVisibility.ts` and slock `computerControlAuthorization.ts`):
- * - Returns `false` when [access], server id, or machine id is missing.
- * - Honors explicit [MembersRuntimeAccountUsageAccess.canViewMachine] override when provided.
- * - Fails closed (`false`) when [MembersRuntimeAccountUsageAccess.viewer] is null.
- * - Grants access immediately when `viewer.canEditMachines` (`owner` / `admin`).
- * - Otherwise requires a live machine record in [computersState] (matching `access.owner` so an
- *   in-flight account switch never trusts the previous account's `attachedByCurrentUser`) or
- *   [computer] proving the viewer is the live Computer attacher (`attachedByCurrentUser` or
+ * Fail-closed check matching server `canManageComputer(..., "edit")` and
+ * `canSeeComputerRuntimeAccounts(...)` (`botiverse/slock` `computerControlAuthorization.ts`,
+ * `routes/servers.ts` `GET .../runtime-models/:runtime` and `.../runtime-account-usage`):
+ * - Returns `false` when [serverId], [machineId], or [viewer] is missing.
+ * - Grants immediately when `viewer.canEditMachines` (`owner` / `admin`).
+ * - Otherwise requires a live [ComputerSummary] from [computersState] (matching [owner] when
+ *   [computersState] is stamped with one so an in-flight account switch never trusts the previous
+ *   account's machine flags) or [computer] proving the viewer is the live Computer controller /
+ *   attacher (`controlledByCurrentUser` when present, else `attachedByCurrentUser` or
  *   `creator?.id`; never legacy `machines.userId` / `creatorUserId`, which slock refuses 403).
+ */
+internal fun membersAgentCanEditMachineResource(
+    serverId: String?,
+    machineId: String?,
+    viewer: RuntimeAccountUsageViewer?,
+    owner: SharedComputersOwner? = null,
+    computersState: SharedComputersState? = null,
+    computer: ComputerSummary? = null,
+): Boolean {
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val cleanMachineId = machineId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    if (viewer == null) return false
+    if (viewer.canEditMachines) return true
+    val stateOwner = computersState?.owner
+    if (stateOwner != null && (owner == null || stateOwner != owner)) return false
+    val serverSlice = computersState?.selectComputerServerSlice(cleanServerId)
+    val resolvedMachine =
+        serverSlice?.machines?.firstOrNull { it.id == cleanMachineId }
+            ?: computer?.takeIf { serverSlice?.hasSnapshot != true && it.id == cleanMachineId }
+            ?: return false
+    return when (resolvedMachine.controlledByCurrentUser) {
+        true -> true
+        false -> false
+        null ->
+            canViewMachineRuntimeAccountUsage(
+                attachedByCurrentUser = resolvedMachine.attachedByCurrentUser,
+                creatorId = resolvedMachine.creator?.id,
+                currentUserId = viewer.currentUserId,
+                canEditMachines = false,
+            )
+    }
+}
+
+/**
+ * Pure request gate for Agent detail `GET .../machines/:machineId/runtime-models/:runtime`:
+ * never fires without [canEditMachine] (even when [force] is true), and suppresses automatic
+ * retries after a raced 403 recorded in [blockedKeys].
+ */
+internal fun membersAgentShouldLoadRuntimeModels(
+    canEditMachine: Boolean,
+    serverId: String?,
+    machineId: String?,
+    runtime: String?,
+    force: Boolean,
+    loadedKeys: Set<Pair<String, String>>,
+    inFlightKeys: Set<Pair<String, String>>,
+    blockedKeys: Set<Pair<String, String>>,
+): Boolean {
+    if (!canEditMachine) return false
+    val cleanServerId = serverId?.trim().orEmpty()
+    val cleanMachineId = machineId?.trim().orEmpty()
+    val cleanRuntime = runtime?.trim().orEmpty()
+    if (cleanServerId.isEmpty() || cleanMachineId.isEmpty() || cleanRuntime.isEmpty()) return false
+    val key = cleanMachineId to cleanRuntime
+    return force || (key !in loadedKeys && key !in inFlightKeys && key !in blockedKeys)
+}
+
+/**
+ * Fail-closed machine usage visibility check for [MembersAgentRuntimeUsageChip] and Agent Profile
+ * v2's Runs-on account usage reader (mirrors web `machineRuntimeUsageVisibility.ts` and slock
+ * `computerControlAuthorization.ts`). Honors explicit [MembersRuntimeAccountUsageAccess.canViewMachine]
+ * override when provided, and otherwise delegates to [membersAgentCanEditMachineResource].
  */
 internal fun membersAgentRuntimeUsageCanViewMachine(
     access: MembersRuntimeAccountUsageAccess?,
@@ -181,24 +243,13 @@ internal fun membersAgentRuntimeUsageCanViewMachine(
     val cleanServerId = access?.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
     val cleanMachineId = machineId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
     access.canViewMachine?.let { override -> return override(cleanServerId, cleanMachineId) }
-    val viewer = access.viewer ?: return false
-    if (viewer.canEditMachines) return true
-    val resolvedMachine =
-        computer
-            ?: computersState
-                ?.takeIf { state ->
-                    val stateOwner = state.owner
-                    stateOwner == null || access.owner == null || stateOwner == access.owner
-                }
-                ?.selectComputerServerSlice(cleanServerId)
-                ?.machines
-                ?.firstOrNull { it.id == cleanMachineId }
-            ?: return false
-    return canViewMachineRuntimeAccountUsage(
-        attachedByCurrentUser = resolvedMachine.attachedByCurrentUser,
-        creatorId = resolvedMachine.creator?.id,
-        currentUserId = viewer.currentUserId,
-        canEditMachines = false,
+    return membersAgentCanEditMachineResource(
+        serverId = cleanServerId,
+        machineId = cleanMachineId,
+        viewer = access.viewer,
+        owner = access.owner,
+        computersState = computersState,
+        computer = computer,
     )
 }
 
