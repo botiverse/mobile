@@ -780,6 +780,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
     private val readAllTotalHoldLock = SynchronizedObject()
     private val readAllTotalHolds = HashMap<ActivityOverlayOwner, ReadAllTotalHold>()
+    private val lastMarkAllReadAtMillis = HashMap<ActivityOverlayOwner, Long>()
     private var nextReadAllHoldGeneration = 0L
     private var readAllPendingRetryJob: Job? = null
 
@@ -802,11 +803,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         cancelReadAllPendingRetry()
         return synchronized(readAllTotalHoldLock) {
             val generation = ++nextReadAllHoldGeneration
+            val now = nowMillis()
+            lastMarkAllReadAtMillis[owner] = now
             readAllTotalHolds[owner] =
                 ReadAllTotalHold(
                     generation = generation,
                     pending = pending,
-                    expiresAtMillis = nowMillis() + ttlMillis.coerceAtLeast(1L),
+                    expiresAtMillis = now + ttlMillis.coerceAtLeast(1L),
                     keptServerAnswer = false,
                 )
             generation
@@ -8554,6 +8557,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         headerIndicator: Boolean = false,
         freshnessCatchUp: Boolean = false,
         visibilityRefresh: Boolean = false,
+        supersedeInFlight: Boolean = false,
         intent: SharedActivityIntent,
         /** Why the first page is read; sent as `X-Raft-Fetch-Reason` (see [InboxFetchReason]). */
         fetchReason: InboxFetchReason? = null,
@@ -8566,7 +8570,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 val current = _state.value
                 val inFlightLoad = loadJob?.takeUnless { job -> job.isCompleted }
                 val isSilentPull = intent == SharedActivityIntent.SilentPull
-                if (!isSilentPull && backgroundRefresh && inFlightLoad != null) return@synchronized null
+                if (!isSilentPull && !supersedeInFlight && backgroundRefresh && inFlightLoad != null) return@synchronized null
                 if (backgroundRefresh && !appForeground.value) {
                     // No inbox read in the background (stale recovery, reconcile): one is owed for the return.
                     realtimeReconcileOwedOnForeground = true
@@ -8617,7 +8621,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             "generation=$loadGeneration inFlightAgeMs=${inFlightAgeMillis ?: -1}"
                     )
                 }
-                if (refresh && !pullRefresh && intent == SharedActivityIntent.Refresh && inFlightLoad != null) {
+                if (refresh && !pullRefresh && !supersedeInFlight && intent == SharedActivityIntent.Refresh && inFlightLoad != null) {
                     // Keyed on the job, not on loading/refreshing: those flags are only set once
                     // the launched load has read the session, so a same-frame second Refresh used
                     // to cancel and restart the first.
@@ -9908,7 +9912,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
                 // An answer from a request sent before the newest press finished (or with an older
                 // press's token) never stops or alters the newest press's retry loop.
-                if (!hold.resumed && readAllHoldGenerationAtRequest != null && readAllHoldGenerationAtRequest != hold.generation) {
+                if (!hold.resumed && readAllHoldGenerationAtRequest != hold.generation) {
                     return@synchronized null
                 }
                 when (result) {
@@ -10209,6 +10213,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             nowMillis() < readAllHold.expiresAtMillis
                     val canonicalUnreadCount =
                         when {
+                            append && readAllHold != null &&
+                                (readAllHold.pending || readAllHold.serverPending || legacyHoldActive) ->
+                                // `#triage:#1019`: a later-page (`LoadMore`) response never ends
+                                // the first-page read-all hold and must not overwrite held totals
+                                // with a lagging page total.
+                                current.totalUnreadCount
                             !append && answerPredatesNewestPress && readAllHold != null &&
                                 (readAllHold.pending || readAllHold.serverPending || nowMillis() < readAllHold.expiresAtMillis) -> {
                                 // Answer came from a request started before the newest press
@@ -10734,6 +10744,33 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             firstUnreadMessageId = current.firstUnreadMessageId
         ).withActivityFollowStateProjection()
 
+    private fun clearSnapshotForMarkAllRead(
+        target: InboxSnapshot,
+        keepTargetRows: Boolean,
+    ): InboxSnapshot =
+        target.copy(
+            // The list does not change: every listed row stays, shown read, until the user
+            // moves on. In Unread they all join the rows retained for this visit (stdrc 10-23).
+            items =
+                if (keepTargetRows) {
+                    target.items.map {
+                        it.copy(
+                            unreadCount = 0,
+                            firstUnreadMessageId = null,
+                            firstMentionMessageId = null,
+                            hasMention = false,
+                            markedUnread = false,
+                        )
+                    }
+                } else {
+                    emptyList()
+                },
+            totalCount = if (keepTargetRows) target.totalCount else 0,
+            totalUnreadCount = 0,
+            activeUnreadCount = target.activeUnreadCount?.let { 0 },
+            objectCounts = target.objectCounts?.copy(objectUnreadCount = 0, objectMentionUnreadCount = 0),
+        )
+
     private fun markAllRead() {
         val previous = _state.value
         val snapshot = previous.snapshot ?: return
@@ -10744,30 +10781,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             inPlaceDriftCheck.clearAllPartialReads()
         }
         val keepsRows = previous.selectedFilter.keepsReadActivityRows()
-        val clearSnapshotForMarkAllRead: (InboxSnapshot, Boolean) -> InboxSnapshot = { target, keepTargetRows ->
-            target.copy(
-                // The list does not change: every listed row stays, shown read, until the user
-                // moves on. In Unread they all join the rows retained for this visit (stdrc 10-23).
-                items =
-                    if (keepTargetRows) {
-                        target.items.map {
-                            it.copy(
-                                unreadCount = 0,
-                                firstUnreadMessageId = null,
-                                firstMentionMessageId = null,
-                                hasMention = false,
-                                markedUnread = false,
-                            )
-                        }
-                    } else {
-                        emptyList()
-                    },
-                totalCount = if (keepTargetRows) target.totalCount else 0,
-                totalUnreadCount = 0,
-                activeUnreadCount = target.activeUnreadCount?.let { 0 },
-                objectCounts = target.objectCounts?.copy(objectUnreadCount = 0, objectMentionUnreadCount = 0),
-            )
-        }
         val updatedSnapshot =
             snapshot.copy(
                 // The list does not change: every listed row stays, shown read, until the user
@@ -10878,6 +10891,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 refresh = true,
                                 pullRefresh = false,
                                 backgroundRefresh = true,
+                                supersedeInFlight = true,
                                 intent = SharedActivityIntent.Refresh,
                                 fetchReason = InboxFetchReason.Manual,
                             )
@@ -10949,9 +10963,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         readAllTraceSettled = true
                         onUnreadCountsChanged()
                         // Web refreshes in the background after a successful read-all
-                        // (slock 1bb70cbeb, inboxStore.ts:1405-1408); the read hold keeps a
-                        // lagging copy from undoing the local clear.
-                        load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
+                        // (slock 1bb70cbeb, inboxStore.ts:1405-1408); supersede any pre-press
+                        // in-flight load so the refresh carries the new read-all position token.
+                        load(
+                            refresh = true,
+                            pullRefresh = false,
+                            backgroundRefresh = true,
+                            supersedeInFlight = true,
+                            intent = SharedActivityIntent.Refresh,
+                            fetchReason = InboxFetchReason.Manual,
+                        )
                     } else {
                         clearReadAllTotalHold(overlayOwner, readAllHoldGeneration)
                         readAllHoldSettled = true
@@ -13857,10 +13878,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     intent is SharedActivityIntent.ApplyRemoteDone ||
                     intent is SharedActivityIntent.UnfollowThread ||
                     intent is SharedActivityIntent.FollowThread ||
-                    intent is SharedActivityIntent.MarkAllRead ||
                     intent is SharedActivityIntent.ApplyReadReceiptPrediction
                 ) {
                     // Invalidate other filter caches when mutations occur so switching to them re-fetches fresh data
+                    // (`MarkAllRead` updates every cached peer filter snapshot in place so switching back
+                    // from `Unread` to `All` never falls back to a stale pre-press disk snapshot).
                     val keysToRemove = updatedMap.keys.filter { it != overlaidNextState.selectedFilter }
                     keysToRemove.forEach { updatedMap.remove(it) }
                 }
@@ -13868,9 +13890,36 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             } else {
                 overlaidNextState
             }
-        val finalState =
+        val hydratedState =
             persistSlices.fold(stateWithFilterCache) { state, slice ->
                 slice.reduce(previous = previousState, intent = intent, reduced = state)
+            }
+        val finalState =
+            if (stateWithFilterCache.snapshot == null && hydratedState.snapshot != null) {
+                val hydratedOwner = overlayOwner(hydratedState)
+                val markAllAt =
+                    hydratedOwner?.let { owner ->
+                        synchronized(readAllTotalHoldLock) { lastMarkAllReadAtMillis[owner] }
+                    }
+                val freshFilterAt =
+                    hydratedOwner?.let { owner ->
+                        freshFilterReadAtMillis[owner.serverId to hydratedState.selectedFilter]
+                    }
+                if (markAllAt != null && (freshFilterAt == null || freshFilterAt < markAllAt)) {
+                    val cleared =
+                        clearSnapshotForMarkAllRead(
+                            hydratedState.snapshot,
+                            hydratedState.selectedFilter.keepsReadActivityRows(),
+                        )
+                    hydratedState.copy(
+                        snapshot = cleared,
+                        filterSnapshots = hydratedState.filterSnapshots + (hydratedState.selectedFilter to cleared),
+                    )
+                } else {
+                    hydratedState
+                }
+            } else {
+                hydratedState
             }
         if (finalState == previousState) return false
         _state.value = finalState

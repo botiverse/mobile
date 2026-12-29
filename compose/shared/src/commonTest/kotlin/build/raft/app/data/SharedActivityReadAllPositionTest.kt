@@ -233,6 +233,7 @@ class SharedActivityReadAllPositionTest {
                 inboxRepository = inbox,
                 readReceiptRepository = FakeReadReceiptRepository(),
                 nowMillis = { testScheduler.currentTime },
+                persistSlices = listOf(createSharedActivityPersistSlice(InMemoryPersistStorage())),
                 onSummaryFact = { summaryFacts += it },
                 onSummaryInvalidated = { summaryInvalidations += it },
             )
