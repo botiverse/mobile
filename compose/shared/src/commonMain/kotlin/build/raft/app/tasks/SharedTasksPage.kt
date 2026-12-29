@@ -1566,11 +1566,13 @@ private fun SharedTasksLoadedBodyContent(
                         createDialogOpen = true
                     }
                 }
+                val showChannelViewModeSwitch = effectiveChannelScope != ChannelTasksScope.Working
                 val channelHeadController = LocalChannelTasksHeadController.current
                 if (query == null && channelMode && channelHeadController != null) {
                     SideEffect {
                         channelHeadController.selectedMode = presentationState.selectedMode
                         channelHeadController.onSelectMode = handleToolbarModeSelected
+                        channelHeadController.showViewModeSwitch = showChannelViewModeSwitch
                         channelHeadController.showCreateButton = showToolbarCreateButton
                         channelHeadController.onCreateClick = handleToolbarCreateClick
                         channelHeadController.registered = true
@@ -1578,6 +1580,7 @@ private fun SharedTasksLoadedBodyContent(
                     DisposableEffect(channelHeadController) {
                         onDispose {
                             channelHeadController.registered = false
+                            channelHeadController.showViewModeSwitch = true
                             channelHeadController.onSelectMode = null
                             channelHeadController.onCreateClick = null
                         }
@@ -1632,6 +1635,7 @@ private fun SharedTasksLoadedBodyContent(
                             onSelectMode = handleToolbarModeSelected,
                             showCreateButton = showToolbarCreateButton,
                             onCreateClick = handleToolbarCreateClick,
+                            showViewModeSwitch = showChannelViewModeSwitch,
                         )
                     }
                     ChannelTasksToolbarAndChips(
@@ -2100,6 +2104,7 @@ private fun SharedTasksLoadedBodyContent(
                                                 viewerId = resolvedViewerUserId,
                                                 serverId = serverId,
                                                 fallbackChannelId = createTasksChannelId,
+                                                agentStatusResolver = agentStatusResolver,
                                                 captureLongPressAnchor = !listModeListState.isScrollInProgress,
                                                 dmPeerName = dmPeerNameOf(task.channelId),
                                                 onClick = { onOpenTask?.invoke(task) },

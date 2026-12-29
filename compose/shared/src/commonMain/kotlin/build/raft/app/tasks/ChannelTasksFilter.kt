@@ -98,6 +98,7 @@ import build.raft.designsystem.tokens.RaftStroke
 internal class ChannelTasksHeadController {
     var selectedMode: TasksViewMode by mutableStateOf(TasksViewMode.List)
     var onSelectMode: ((TasksViewMode) -> Unit)? by mutableStateOf(null)
+    var showViewModeSwitch: Boolean by mutableStateOf(true)
     var showCreateButton: Boolean by mutableStateOf(false)
     var onCreateClick: (() -> Unit)? by mutableStateOf(null)
     var registered: Boolean by mutableStateOf(false)
@@ -173,20 +174,23 @@ internal fun ChannelTasksViewModeSwitch(
     }
 }
 
-/** Trailing actions on the phone `Tasks` title line: icon-only `[Board | List]` switch, then `+`. */
+/** Trailing actions on the phone `Tasks` title line: optional `[Board | List]` switch, then `+`. */
 @Composable
 internal fun RowScope.ChannelTasksPhoneHeaderActions(
     selectedMode: TasksViewMode,
     onSelectMode: (TasksViewMode) -> Unit,
     showCreateButton: Boolean,
     onCreateClick: () -> Unit,
+    showViewModeSwitch: Boolean = true,
 ) {
-    ChannelTasksViewModeSwitch(
-        selectedMode = selectedMode,
-        onSelectMode = onSelectMode,
-        // Without a trailing 44dp ghost icon button, align the segmented control's end to the 16dp edge.
-        modifier = Modifier.padding(end = if (showCreateButton) 0.dp else 11.dp),
-    )
+    if (showViewModeSwitch) {
+        ChannelTasksViewModeSwitch(
+            selectedMode = selectedMode,
+            onSelectMode = onSelectMode,
+            // Without a trailing 44dp ghost icon button, align the segmented control's end to the 16dp edge.
+            modifier = Modifier.padding(end = if (showCreateButton) 0.dp else 11.dp),
+        )
+    }
     if (showCreateButton) {
         RaftIconButton(
             onClick = onCreateClick,
@@ -203,7 +207,7 @@ internal fun RowScope.ChannelTasksPhoneHeaderActions(
 /**
  * Standalone channel Tasks title line used when [SharedTasksPanel] is composed in channel mode
  * without an enclosing card header (`LocalChannelTasksHeadController.current == null`):
- * `Tasks`, then the icon-only Board / List switch, then `+` for New task.
+ * `Tasks`, then the optional icon-only Board / List switch, then `+` for New task.
  */
 @Composable
 internal fun ChannelTasksTitleLine(
@@ -212,6 +216,7 @@ internal fun ChannelTasksTitleLine(
     showCreateButton: Boolean,
     onCreateClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showViewModeSwitch: Boolean = true,
 ) {
     val colors = RaftTheme.colors
     val headHeight = RaftTheme.controls.headHeight
@@ -247,6 +252,7 @@ internal fun ChannelTasksTitleLine(
                     onSelectMode = onSelectMode,
                     showCreateButton = showCreateButton,
                     onCreateClick = onCreateClick,
+                    showViewModeSwitch = showViewModeSwitch,
                 )
             }
         }

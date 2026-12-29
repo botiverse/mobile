@@ -260,11 +260,54 @@ class ChannelTasksWorkingNowUiTest {
         onAllNodesWithTag(ChannelWorkingNowTags.Row).assertCountEquals(2)
     }
 
+    @Test
+    fun workingHidesBoardListSwitchAndRestoresBoardViewOnReturn() = runRobolectricComposeUiTest {
+        setContent {
+            WorkingCoverHost(
+                workingEnabled = true,
+                workingState = ChannelWorkingNowChannelState(rows = sampleWorkingRows()),
+                initialScope = ChannelTasksScope.All,
+                initialMode = TasksViewMode.Board,
+            )
+        }
+        waitForIdle()
+
+        // Starts in Board view with the Board / List switch visible.
+        onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
+        onNodeWithTag("${SharedTasksToolbarTags.View}-board").assertIsSelected()
+
+        // Selecting Working hides the Board / List switch and shows the flat Working list.
+        onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).performClick()
+        waitForIdle()
+
+        onNodeWithTag(SharedTasksToolbarTags.View).assertDoesNotExist()
+        onNodeWithTag(SharedTasksToolbarTags.NewTask).assertIsDisplayed()
+        onNodeWithTag(ChannelWorkingNowTags.List).assertIsDisplayed()
+
+        // Returning to All restores the Board / List switch with Board still selected.
+        onNodeWithTag(ChannelTasksFilterTags.ScopeAll).performClick()
+        waitForIdle()
+
+        onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
+        onNodeWithTag("${SharedTasksToolbarTags.View}-board").assertIsSelected()
+
+        // Round-tripping through Working to For me also preserves Board.
+        onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).performClick()
+        waitForIdle()
+        onNodeWithTag(SharedTasksToolbarTags.View).assertDoesNotExist()
+
+        onNodeWithTag(ChannelTasksFilterTags.ScopeForMe).performClick()
+        waitForIdle()
+        onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
+        onNodeWithTag("${SharedTasksToolbarTags.View}-board").assertIsSelected()
+    }
+
     @Composable
     private fun WorkingCoverHost(
         workingEnabled: Boolean,
         workingState: ChannelWorkingNowChannelState,
         initialScope: ChannelTasksScope,
+        initialMode: TasksViewMode = TasksViewMode.List,
         selectedAssignees: Set<String> = emptySet(),
         onOpenWorkingTask: ((String, TaskSummary?) -> Unit)? = null,
         onOpenWorkingThread: ((String) -> Unit)? = null,
@@ -308,7 +351,7 @@ class ChannelTasksWorkingNowUiTest {
                                 timeContext = BillingTimeContext,
                                 initialPresentationOverride =
                                     TasksPresentationState.Default.copy(
-                                        selectedMode = TasksViewMode.List,
+                                        selectedMode = initialMode,
                                         channelScope = initialScope,
                                         selectedAssigneeIds = selectedAssignees,
                                     ),
