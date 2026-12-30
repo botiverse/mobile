@@ -3,6 +3,7 @@ type: fixed
 area: activity
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 7286
 ---
 
 ## zh-CN
@@ -11,7 +12,7 @@ rollout: full
 
 ## en
 
-Fixed Activity channel rows (including joint channels) flashing away and reappearing when a live message bumps a row to the top ahead of a lagging page-1 refresh, while still dropping the row immediately on leave, revoked access, or Done.
+Fixed Activity channel rows (including joint channels) briefly disappearing and reappearing after a new message moves them to the top during a lagging list refresh, while still dropping them immediately on leave, revoked access, or Done.
 
 ## ja
 

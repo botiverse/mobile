@@ -1747,27 +1747,31 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         synchronized(realtimeOwnerLock) {
             val current = _state.value
             val matchingHighWaterKeys = mutableSetOf<String>()
-            current.items.forEach { item ->
-                if (item.key in realtimeHighWater && matching(item)) {
-                    matchingHighWaterKeys += item.key
-                }
-            }
-            if (channelIds != null && realtimeHighWater.isNotEmpty()) {
-                channelIds.forEach { id ->
-                    listOf("channel:$id", "dm:$id", "thread:$id").forEach { key ->
-                        if (key in realtimeHighWater) matchingHighWaterKeys += key
+            if (channelIds == null) {
+                matchingHighWaterKeys += realtimeHighWater.keys
+                clearRealtimeHighWaterLocked()
+                resetRealtimeCatchUpLocked()
+            } else {
+                current.items.forEach { item ->
+                    if (item.key in realtimeHighWater && matching(item)) {
+                        matchingHighWaterKeys += item.key
                     }
                 }
-            }
-            matchingHighWaterKeys.forEach { key ->
-                realtimeHighWater.remove(key)
-                optimisticSendBaselines.remove(key)
-                pendingOptimisticLocalIds.remove(key)
-            }
-            if (channelIds == null) {
-                resetRealtimeCatchUpLocked()
-            } else if (realtimeCatchUpTarget?.channelId?.value in channelIds) {
-                resetRealtimeCatchUpLocked()
+                if (realtimeHighWater.isNotEmpty()) {
+                    channelIds.forEach { id ->
+                        listOf("channel:$id", "dm:$id", "thread:$id").forEach { key ->
+                            if (key in realtimeHighWater) matchingHighWaterKeys += key
+                        }
+                    }
+                }
+                matchingHighWaterKeys.forEach { key ->
+                    realtimeHighWater.remove(key)
+                    optimisticSendBaselines.remove(key)
+                    pendingOptimisticLocalIds.remove(key)
+                }
+                if (realtimeCatchUpTarget?.channelId?.value in channelIds) {
+                    resetRealtimeCatchUpLocked()
+                }
             }
             val dropKeys =
                 current.items
@@ -1777,7 +1781,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             (item.key in current.retainedReadRowKeys || item.key in matchingHighWaterKeys)
                     }
                     .mapTo(mutableSetOf(), InboxItem::key)
-            if (dropKeys.isEmpty()) return@synchronized
+            if (dropKeys.isEmpty()) {
+                val hasStaleOtherFilterCache =
+                    current.filterSnapshots.any { (filter, snap) ->
+                        filter != current.selectedFilter && (channelIds == null || snap.items.any(matching))
+                    }
+                if (hasStaleOtherFilterCache) {
+                    val keepCurrent = current.filterSnapshots[current.selectedFilter]
+                    reduceState(
+                        intent,
+                        current.copy(
+                            filterSnapshots = if (keepCurrent != null) mapOf(current.selectedFilter to keepCurrent) else emptyMap(),
+                        ),
+                    )
+                }
+                return@synchronized
+            }
             val snapshot = current.snapshot
             val leaving = snapshot?.items.orEmpty().filter { it.key in dropKeys }
             val countedLeaving =
@@ -1799,7 +1818,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         ),
                     pendingDeferredHide = current.pendingDeferredHide?.takeUnless { it.itemKey in dropKeys },
                 )
-            reduceState(intent, next)
+            reduceState(intent, next, invalidateOtherFilters = true)
         }
     }
 
@@ -10465,7 +10484,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         } else {
                             ActivityRealtimeReconcileResult(items = emptyList())
                         }
-                    if (!append && !realtimeReconcile.preserveTotalUnreadFloor && realtimeReconcile.items.isEmpty()) {
+                    val keptEmptyRows = realtimeReconcile.preserveTotalUnreadFloor || realtimeReconcile.items.isNotEmpty()
+                    if (!append && !keptEmptyRows) {
                         clearRealtimeHighWaterLocked()
                     }
                     val snapshot =
@@ -10477,7 +10497,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 server = server,
                                 items = realtimeReconcile.items.withRetainedReadRows(current, realtimeCatchUpTarget?.revivedKey),
                                 totalCount =
-                                    if (realtimeReconcile.preserveTotalUnreadFloor) {
+                                    if (keptEmptyRows) {
                                         maxOf(current.totalCount, realtimeReconcile.items.size)
                                     } else {
                                         0
@@ -10494,7 +10514,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         current.copy(
                             snapshot = snapshot,
                             senderProfiles =
-                                if (append || realtimeReconcile.preserveTotalUnreadFloor) {
+                                if (append || keptEmptyRows) {
                                     current.senderProfiles + senderProfiles
                                 } else {
                                     senderProfiles
@@ -10710,7 +10730,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         val missingCurrent = missingThreads + missingChannels
         val missingKeys = missingCurrent.mapTo(mutableSetOf(), InboxItem::key)
-        if (missingThreads.isNotEmpty() || missingChannels.any { realtimeHighWater[it.key]?.inPlaceUnread == true }) {
+        if (missingThreads.isNotEmpty() || missingChannels.any { it.showsUnread && realtimeHighWater[it.key]?.inPlaceUnread == true }) {
             preserveTotalUnreadFloor = true
         }
         realtimeHighWater.keys.toList().forEach { key ->
@@ -11350,6 +11370,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             removeItemOptimistically(heldItem, clearFollowedUnread = !intent.asPressed)
         }
         synchronized(realtimeOwnerLock) {
+            if (sameListServer) {
+                realtimeHighWater.remove(item.key)
+                optimisticSendBaselines.remove(item.key)
+                pendingOptimisticLocalIds.remove(item.key)
+                if (realtimeCatchUpTarget?.channelId?.value == targetChannelId.value) {
+                    resetRealtimeCatchUpLocked()
+                }
+            }
             inPlaceDriftCheck.clearPartialReadPending(targetChannelId.value)
             cancelDeferredSyncRowCheckLocked(targetChannelId.value)
             inPlaceDriftCheck.noteSyncRowDeleted(targetChannelId.value)
@@ -13215,7 +13243,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     rows.isEmpty() || doneFrontierSeq == null -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { it.kind == InboxItemKind.Thread } -> ActivityRemoteDoneOutcome.CannotTell
                     // #raft-architecture:#67: joint row served display seq can name a different message than storage-latest; never compare seq (matches applyActivityDoneUpdatedLocked).
-                    rows.any { it.isJointActivityRow() } -> ActivityRemoteDoneOutcome.CannotTell
+                    rows.any { it.isJointActivityRow() } -> {
+                        rows.forEach { row ->
+                            realtimeHighWater.remove(row.key)
+                            optimisticSendBaselines.remove(row.key)
+                            pendingOptimisticLocalIds.remove(row.key)
+                        }
+                        if (realtimeCatchUpTarget?.channelId?.value == channelId) {
+                            resetRealtimeCatchUpLocked()
+                        }
+                        ActivityRemoteDoneOutcome.CannotTell
+                    }
                     rows.any { it.latestActivitySeq == null } -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { compareActivitySeq(it.latestActivitySeq, doneFrontierSeq) > 0 } ->
                         ActivityRemoteDoneOutcome.KeptNewerActivity
@@ -13858,6 +13896,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             return null
         }
         if (event.position != null && conversations.any { it.isJointActivityRow() }) {
+            conversations.forEach { row ->
+                realtimeHighWater.remove(row.key)
+                optimisticSendBaselines.remove(row.key)
+                pendingOptimisticLocalIds.remove(row.key)
+            }
+            if (realtimeCatchUpTarget?.channelId?.value == event.rowId) {
+                resetRealtimeCatchUpLocked()
+            }
             diagnosticsLogger(
                 "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=joint"
             )
