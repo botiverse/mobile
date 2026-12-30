@@ -25,10 +25,11 @@ import kotlin.test.assertTrue
 /**
  * #wg-mobile-feedback:#402 (Hands 434798e9): a channel/DM row patched by `applyChannelMessageNewPatch`
  * (notably a joint channel row, which sits outside `mergeAnswerByPositionLocked`) moves to the top
- * under `realtimeHighWater`. When a lagging page-1 background refresh still omits that row, it must
- * stay shown at its timestamp position inside the bounded hold instead of disappearing and reappearing
- * on the next refresh — while still dropping immediately when the user leaves, loses access (404),
- * loses server access, marks Done, pulls to refresh, or the hold lapses.
+ * under `realtimeHighWater` and immediately schedules a background list reconcile. When that lagging
+ * page-1 refresh still omits the row, it must stay shown at its timestamp position inside the bounded
+ * hold instead of disappearing and reappearing on the next refresh — while still dropping immediately
+ * when the user leaves, loses access (404), loses server access, marks Done (locally or remotely),
+ * pulls to refresh, or the hold lapses.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SharedActivityStoreHeldChannelLagTest {
@@ -97,7 +98,7 @@ class SharedActivityStoreHeldChannelLagTest {
             )
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
-        // Move past the initial throttle window so the first background reconcile fires predictably.
+        // Move past the initial throttle window so the joint message's background reconcile runs immediately.
         advanceTimeBy(refreshIntervalMillis + 1L)
         runCurrent()
         return store to inbox
@@ -127,7 +128,7 @@ class SharedActivityStoreHeldChannelLagTest {
             loadedStore(
                 listOf(
                     snapshot(listOf(olderRow, jointRow)),
-                    // Lagging page-1 refresh omits joint-1 (not yet promoted into the first window).
+                    // Lagging page-1 refresh triggered by the joint patch omits joint-1.
                     snapshot(listOf(olderRow)),
                     // Follow-up refresh catches up with joint-1 at the live message.
                     snapshot(listOf(caughtUpJoint, olderRow)),
@@ -136,17 +137,10 @@ class SharedActivityStoreHeldChannelLagTest {
         assertEquals(listOf(olderRow.key, jointRow.key), store.state.value.items.map(InboxItem::key))
         assertEquals(3, store.state.value.totalUnreadCount)
 
+        // Live message patches joint-1 in place and immediately triggers the lagging background refresh.
         store.dispatch(jointLiveMessage())
         runCurrent()
-
-        assertEquals(listOf(jointRow.key, olderRow.key), store.state.value.items.map(InboxItem::key))
-        assertEquals(3, store.state.value.items.first().unreadCount)
-        assertEquals(4, store.state.value.totalUnreadCount)
-        assertTrue(jointRow.key in store.realtimeHighWaterKeysForTest())
-
-        // Trigger the lagging background page-1 refresh that omits joint-1.
-        triggerBackgroundRefresh(store)
-        assertEquals(2, inbox.initialLoadCount)
+        assertEquals(2, inbox.initialLoadCount, "joint patch schedules immediate background reconcile")
 
         assertEquals(
             listOf(jointRow.key, olderRow.key),
@@ -181,8 +175,6 @@ class SharedActivityStoreHeldChannelLagTest {
 
         store.dispatch(jointLiveMessage(timestamp = "2026-12-29T14:30:32Z"))
         runCurrent()
-
-        triggerBackgroundRefresh(store)
         assertEquals(2, inbox.initialLoadCount)
 
         assertEquals(
@@ -196,7 +188,7 @@ class SharedActivityStoreHeldChannelLagTest {
     fun missingHeldChannelRowDropsAfterHoldLapsesOrExplicitPullRefresh() = runTest {
         // Case 1: hold lapses past ActivityLocalMutationHoldMillis.
         run {
-            val (store, _) =
+            val (store, inbox) =
                 loadedStore(
                     listOf(
                         snapshot(listOf(olderRow, jointRow)),
@@ -205,18 +197,21 @@ class SharedActivityStoreHeldChannelLagTest {
                 )
             store.dispatch(jointLiveMessage())
             runCurrent()
+            assertEquals(2, inbox.initialLoadCount)
+            assertEquals(listOf(jointRow.key, olderRow.key), store.state.value.items.map(InboxItem::key))
             assertTrue(jointRow.key in store.realtimeHighWaterKeysForTest())
 
             advanceTimeBy(ActivityLocalMutationHoldMillis + 1L)
             triggerBackgroundRefresh(store)
 
+            assertEquals(3, inbox.initialLoadCount)
             assertEquals(listOf(olderRow.key), store.state.value.items.map(InboxItem::key), "lapsed hold drops unlisted row")
             assertFalse(jointRow.key in store.realtimeHighWaterKeysForTest())
         }
 
         // Case 2: explicit PullRefresh trusts the server answer even inside the hold window.
         run {
-            val (store, _) =
+            val (store, inbox) =
                 loadedStore(
                     listOf(
                         snapshot(listOf(olderRow, jointRow)),
@@ -225,11 +220,13 @@ class SharedActivityStoreHeldChannelLagTest {
                 )
             store.dispatch(jointLiveMessage())
             runCurrent()
+            assertEquals(2, inbox.initialLoadCount)
             assertTrue(jointRow.key in store.realtimeHighWaterKeysForTest())
 
             store.dispatch(SharedActivityIntent.PullRefresh)
             runCurrent()
 
+            assertEquals(3, inbox.initialLoadCount)
             assertEquals(listOf(olderRow.key), store.state.value.items.map(InboxItem::key), "explicit pull drops unlisted row")
             assertFalse(jointRow.key in store.realtimeHighWaterKeysForTest())
         }
@@ -241,13 +238,14 @@ class SharedActivityStoreHeldChannelLagTest {
             loadedStore(
                 listOf(
                     snapshot(listOf(olderRow, jointRow)),
-                    // Subsequent background refresh omits the left channel.
+                    // Subsequent background refreshes omit the joint channel.
                     snapshot(listOf(olderRow)),
                 )
             )
 
         store.dispatch(jointLiveMessage())
         runCurrent()
+        assertEquals(2, inbox.initialLoadCount)
         assertEquals(listOf(jointRow.key, olderRow.key), store.state.value.items.map(InboxItem::key))
         assertTrue(jointRow.key in store.realtimeHighWaterKeysForTest())
 
@@ -261,7 +259,7 @@ class SharedActivityStoreHeldChannelLagTest {
 
         // Background refresh omitting the left channel must not resurrect it.
         triggerBackgroundRefresh(store)
-        assertEquals(2, inbox.initialLoadCount)
+        assertEquals(3, inbox.initialLoadCount)
         assertEquals(listOf(olderRow.key), store.state.value.items.map(InboxItem::key))
     }
 
@@ -285,6 +283,7 @@ class SharedActivityStoreHeldChannelLagTest {
 
                 store.dispatch(jointLiveMessage())
                 runCurrent()
+                assertEquals(2, inbox.initialLoadCount)
                 assertEquals(emptySet(), store.state.value.retainedReadRowKeys, "All filter has no retained read rows")
                 assertTrue(jointRow.key in store.realtimeHighWaterKeysForTest(), reason)
 
@@ -300,7 +299,7 @@ class SharedActivityStoreHeldChannelLagTest {
                 assertFalse(jointRow.key in store.realtimeHighWaterKeysForTest(), "404 clears high-water ($reason)")
 
                 triggerBackgroundRefresh(store)
-                assertEquals(2, inbox.initialLoadCount)
+                assertEquals(3, inbox.initialLoadCount)
                 assertEquals(listOf(olderRow.key), store.state.value.items.map(InboxItem::key), "stays gone after refresh ($reason)")
             }
 
@@ -387,13 +386,14 @@ class SharedActivityStoreHeldChannelLagTest {
                 )
             store.dispatch(jointLiveMessage())
             runCurrent()
+            assertEquals(2, inbox.initialLoadCount)
             assertTrue(jointRow.key in store.realtimeHighWaterKeysForTest())
 
             store.dispatch(SharedActivityIntent.ApplyRemoteDone(channelId = "joint-1", doneFrontierSeq = "11"))
             advanceTimeBy(2_501L)
             runCurrent()
 
-            assertEquals(2, inbox.initialLoadCount)
+            assertEquals(3, inbox.initialLoadCount)
             assertEquals(listOf(olderRow.key), store.state.value.items.map(InboxItem::key))
             assertFalse(jointRow.key in store.realtimeHighWaterKeysForTest())
         }
@@ -409,6 +409,7 @@ class SharedActivityStoreHeldChannelLagTest {
                 )
             store.dispatch(jointLiveMessage())
             runCurrent()
+            assertEquals(2, inbox.initialLoadCount)
             assertTrue(jointRow.key in store.realtimeHighWaterKeysForTest())
 
             store.dispatch(
@@ -426,7 +427,7 @@ class SharedActivityStoreHeldChannelLagTest {
             assertFalse(jointRow.key in store.realtimeHighWaterKeysForTest())
 
             triggerBackgroundRefresh(store)
-            assertEquals(2, inbox.initialLoadCount)
+            assertEquals(3, inbox.initialLoadCount)
             assertEquals(listOf(olderRow.key), store.state.value.items.map(InboxItem::key))
         }
     }
@@ -484,7 +485,8 @@ class SharedActivityStoreHeldChannelLagTest {
         advanceTimeBy(2_501L)
         runCurrent()
 
-        // Reader's own message patches the joint row with unreadCount = 0 (inPlaceUnread = false).
+        // Reader's own message patches the joint row (unreadCount = 0, inPlaceUnread = false)
+        // and immediately triggers the background reconcile which answers Empty.
         store.dispatch(
             SharedActivityIntent.ApplyRealtimeEvent(
                 MessageNew(
@@ -500,9 +502,7 @@ class SharedActivityStoreHeldChannelLagTest {
             )
         )
         runCurrent()
-        assertTrue(readJoint.key in store.realtimeHighWaterKeysForTest())
 
-        triggerBackgroundRefresh(store)
         assertEquals(2, inbox.calls)
         assertEquals(listOf(readJoint.key), store.state.value.items.map(InboxItem::key))
         assertEquals(1, store.state.value.totalCount, "totalCount matches kept row even when inPlaceUnread is false")
