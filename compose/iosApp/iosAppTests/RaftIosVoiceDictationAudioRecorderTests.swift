@@ -273,9 +273,13 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         XCTAssertEqual(rawConfig.options, [])
 
         let vpConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(for: "voice_processing")
-        XCTAssertEqual(vpConfig.category, .playAndRecord)
-        XCTAssertEqual(vpConfig.mode, .voiceChat)
-        XCTAssertEqual(vpConfig.options, [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker])
+        XCTAssertEqual(vpConfig.category, .record)
+        XCTAssertEqual(vpConfig.mode, .measurement)
+        XCTAssertEqual(vpConfig.options, [])
+        XCTAssertEqual(
+            RaftIosVoiceDictationPolicy.resolvedCaptureProfile(for: "voice_processing"),
+            RaftIosVoiceDictationPolicy.captureProfileRawToken
+        )
 
         let unknownConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(for: "unknown")
         XCTAssertEqual(unknownConfig.category, .record)
@@ -891,5 +895,43 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         center.post(name: .AVAudioEngineConfigurationChange, object: engine.configurationChangeObject)
         recorder.flushAudioSessionQueueForTesting()
         XCTAssertTrue(listener.interruptedReasons.isEmpty)
+    }
+
+    func testStartCaptureWithVoiceProcessingProfileAlwaysActivatesAndReportsRawOnIos() {
+        let center = NotificationCenter()
+        let sessionObject = NSObject()
+        let engine = FakeCaptureEngine(startBehavior: .succeed)
+        let queue = EngineQueue([engine])
+        let lock = NSLock()
+        var activatedProfiles: [String] = []
+
+        let recorder = RaftIosVoiceDictationAudioRecorder(
+            notificationCenter: center,
+            audioSessionNotificationObject: sessionObject,
+            permissionRequester: { true },
+            sessionActivator: { requested in
+                lock.lock()
+                activatedProfiles.append(requested)
+                lock.unlock()
+                return requested
+            },
+            sessionDeactivator: {},
+            engineFactory: { queue.next() }
+        )
+
+        let started = expectation(description: "started")
+        let listener = RecordingRecorderListener()
+        listener.onStartedCallback = { _ in started.fulfill() }
+
+        recorder.startCaptureWithProfile(listener: listener, captureProfile: "voice_processing")
+        wait(for: [started], timeout: 2.0)
+
+        lock.lock()
+        let recordedProfiles = activatedProfiles
+        lock.unlock()
+        XCTAssertEqual(recordedProfiles, [RaftIosVoiceDictationPolicy.captureProfileRawToken])
+        XCTAssertEqual(recorder.activeCaptureProfile(), RaftIosVoiceDictationPolicy.captureProfileRawToken)
+
+        recorder.stopCapture()
     }
 }
