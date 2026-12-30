@@ -445,6 +445,7 @@ class RaftDiagnosticsVolumePolicy(
                 "foreground_reconcile", "activity_keep_top_pin", "sync_changes", "realtime_authority",
                 "reconnect", "rebaseline", "socket", "push", "notification",
                 "first_char_latency", "global_search_typeahead", "ds_nodes", "ds_node",
+                "main_thread_stall",
                 // Which video copy the app played (#raft-architecture:#85): one line per resolve, QA proof.
                 "attachment_url_variant",
             )
@@ -453,7 +454,7 @@ class RaftDiagnosticsVolumePolicy(
             setOf(
                 "SlockWebView", "SlockArtifactViewer", "SlockSharedAuth", "SlockNavTransitionFrames",
                 "SlockAndroidDiagnostics", "SlockMemoryTelemetry", "SlockAuthCritical", "RaftTextInput",
-                "RaftVoiceDictation", "SlockHandsUpdate", "SlockKuiklyVerify",
+                "RaftVoiceDictation", "SlockHandsUpdate", "SlockKuiklyVerify", "SlockMainThreadWatchdog",
             )
 
         private val RoutineNetworkLine =

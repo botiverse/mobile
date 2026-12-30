@@ -921,6 +921,45 @@ class RaftServerRailPlacesTest {
             assertEquals(3, unavailable.size)
         }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun reloadIfStaleAsyncSkipsBurstFreshnessReloadsWithinWindowAndReloadsOnceStale() =
+        runTest {
+            var now = 1_000L
+            val source = FakeRailPlacesDataSource()
+            val snapshot =
+                RaftRailPlacesSnapshot(
+                    places = RaftRailBuiltInPlaceIds.map(RaftRailPlace::builtIn),
+                    placesVersion = 2,
+                    placeableApps = emptyList(),
+                )
+            source.nextRead = DataResult.Content(snapshot)
+            val store =
+                SharedRailPlacesStore(
+                    dataSource = source,
+                    scope = backgroundScope,
+                    isServerEnabled = { true },
+                    nowMs = { now },
+                )
+
+            // Seeded from Home's sidebar-order snapshot -> burst freshness reloads skip within 5 s.
+            store.applySidebarOrderSnapshot("srv-1", snapshot)
+            assertFalse(store.reloadIfStaleAsync("srv-1"))
+            now += RaftSidebarOrderBurstCoalesceMs - 1L
+            assertFalse(store.reloadIfStaleAsync("srv-1"))
+            runCurrent()
+            assertEquals(0, source.readCount)
+
+            // Once stale (>= 5 s), one reload runs and another immediate freshness signal skips.
+            now += 1L
+            assertTrue(store.reloadIfStaleAsync("srv-1"))
+            runCurrent()
+            assertEquals(1, source.readCount)
+            assertFalse(store.reloadIfStaleAsync("srv-1"))
+            runCurrent()
+            assertEquals(1, source.readCount)
+        }
+
     private class FakeRailPlacesDataSource : RailPlacesDataSource {
         var readCount = 0
         var nextRead: DataResult<RaftRailPlacesSnapshot?> = DataResult.Content(null)

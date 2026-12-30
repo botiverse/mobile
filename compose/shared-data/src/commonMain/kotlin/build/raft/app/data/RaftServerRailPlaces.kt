@@ -70,6 +70,13 @@ import kotlin.math.floor
 /** Max age before opening an App place re-reads the server's places (slock `RAIL_PLACES_FRESH_MS`). */
 @RaftCoreInternalApi const val RaftRailPlacesFreshMs: Long = 15_000L
 
+/**
+ * Burst-coalescing window for automatic foreground / network / reconnect `/sidebar-order` reloads
+ * (#wg-mobile-feedback:#401): skips duplicate reads when Home or another lifecycle hook already
+ * hydrated the same server's places within this window.
+ */
+@RaftCoreInternalApi const val RaftSidebarOrderBurstCoalesceMs: Long = 5_000L
+
 @RaftCoreInternalApi const val RailPlacesVersionConflictCode: String = "RAIL_PLACES_VERSION_CONFLICT"
 
 private val RailPlaceBuiltInSet: Set<String> = RaftRailBuiltInPlaceIds.toSet()
@@ -851,6 +858,28 @@ private fun parseRailPlaceAppElement(element: JsonElement): RaftRailPlaceApp? {
     fun reloadAsync(serverId: String) {
         if (!isServerEnabled(serverId)) return
         scope.launch { reload(serverId) }
+    }
+
+    /**
+     * Triggers an async reload only when [serverId] has no in-flight reload and its last snapshot
+     * is older than [maxAgeMs] (#wg-mobile-feedback:#401). Used by automatic freshness signals so
+     * back-to-back Foreground / NetworkRestored / Reconnect / Home-seed events do not repeat
+     * `GET /servers/:id/sidebar-order` within seconds.
+     */
+    fun reloadIfStaleAsync(
+        serverId: String,
+        maxAgeMs: Long = RaftSidebarOrderBurstCoalesceMs,
+    ): Boolean {
+        if (!isServerEnabled(serverId)) return false
+        val shouldSkip =
+            synchronized(stateLock) {
+                if (serverId in reloadDeferredByServer) return@synchronized true
+                val entry = mutableState.value.byServer[serverId] ?: return@synchronized false
+                (nowMs() - entry.loadedAtMs) < maxAgeMs
+            }
+        if (shouldSkip) return false
+        reloadAsync(serverId)
+        return true
     }
 
     /** Single-flight reload of `GET /servers/:id/sidebar-order` for [serverId]. */

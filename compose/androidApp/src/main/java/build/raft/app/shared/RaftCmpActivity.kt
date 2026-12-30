@@ -166,6 +166,7 @@ import build.raft.app.core.data.diagnostics.RaftAuthCriticalJournal
 import build.raft.app.core.data.diagnostics.RaftMemoryTelemetry
 import build.raft.app.core.data.diagnostics.RaftAppLog
 import build.raft.app.compat.ui.RaftImeDiagnostics
+import build.raft.app.core.data.diagnostics.RaftMainThreadStallWatchdog
 import build.raft.app.core.data.diagnostics.RaftPerformanceDiagnostics
 import build.raft.app.core.data.diagnostics.RaftResumeFrameProbe
 import build.raft.app.core.data.diagnostics.RaftNavTransitionFrameProbe
@@ -2038,6 +2039,7 @@ internal open class RaftCmpActivity :
         postFirstFrameResumeJob = null
         RaftResumeFrameProbe.onActivityPaused(this)
         RaftScrollFrameProbe.onActivityPaused(this)
+        RaftMainThreadStallWatchdog.onActivityPaused(this)
         if (nav3Stack != null) nav3TransitionProbe.onPaused()
         if (hostAttached) {
             reportRealtimeVisibility(AndroidHostVisibility.Hidden, "activity_on_pause")
@@ -2084,6 +2086,7 @@ internal open class RaftCmpActivity :
         renderReadinessResumedAtMillis = SystemClock.elapsedRealtime()
         RaftResumeFrameProbe.onActivityResumed(this, pageName)
         RaftScrollFrameProbe.onActivityResumed(this, pageName)
+        RaftMainThreadStallWatchdog.onActivityResumed(this, pageName)
         suppressVisualKeyboard()
         if (hostAttached) {
             // Update the in-memory host-visibility bit immediately for Frame 1 readers, and defer
@@ -6026,6 +6029,7 @@ internal class RaftBridgeModule(
                             }
                             if (action == "handsUpdateInstall" && tracked != null && !tracked.failed &&
                                 tracked.status() == DownloadManager.STATUS_SUCCESSFUL) {
+                                handsUpdateStatusCoalescer.invalidate()
                                 // A completed local APK must remain installable while Hands is offline.
                                 val local = tracked.toInstallResult(appContext, source = "progress_button")
                                 loadSettingsDeveloper() + mapOf(
@@ -6041,8 +6045,11 @@ internal class RaftBridgeModule(
                                     "updateCheckErrorCode" to local.errorCode.orEmpty(),
                                     "updateDownloadProgressToken" to tracked.downloadId.toString()
                                 )
+                            } else if (!install) {
+                                checkHandsUpdateStatusCoalesced()
                             } else {
-                                checkHandsUpdate(install = install)
+                                handsUpdateStatusCoalescer.invalidate()
+                                checkHandsUpdate(install = true)
                             }
                         } catch (cancelled: CancellationException) {
                             // Leaving the Update page cancels lifecycleScope; never log a normal
@@ -6182,13 +6189,14 @@ internal class RaftBridgeModule(
                             RaftHandsUpdateChannelStore(appContext).writeOverrideChannel(requestedChannel)
                         }
                         handsUpdateDownloads.clear()
+                        handsUpdateStatusCoalescer.invalidate()
                         val effectiveChannel = handsEffectiveReleaseChannelForRuntime(appContext)
                         RaftAppLog.infoAlways(
                                 "SlockHandsUpdate",
                                 "channel_switched override=$requestedChannel channel=$effectiveChannel"
                         )
                         emitHandsUpdateStatusEvent()
-                        runCatching { checkHandsUpdate(install = false) }
+                        runCatching { checkHandsUpdateStatusCoalesced() }
                             .getOrElse { loadSettingsDeveloper() }
                     }
                 }
@@ -6864,15 +6872,80 @@ internal class RaftBridgeModule(
                             "currentVersionCode" to BuildConfig.VERSION_CODE.toLong()
                     )
 
-    private suspend fun checkHandsUpdate(install: Boolean = true): Map<String, Any> {
-        val arch = handsUpdateArch(appContext)
-        val updateRoute = handsUpdateRouteForRuntime(appContext)
-        val deviceId = HandsDeviceId.get(appContext)
-        val languageTag =
+    /**
+     * Passive `handsUpdateStatus` check off the main thread, coalescing concurrent callers and
+     * reusing fresh idle results within [HANDS_UPDATE_STATUS_CACHE_TTL_MS] (#wg-mobile-feedback:#401).
+     */
+    private suspend fun checkHandsUpdateStatusCoalesced(): Map<String, Any> =
+        withContext(Dispatchers.IO) {
+            val arch = handsUpdateArch(appContext)
+            val updateRoute = handsUpdateRouteForRuntime(appContext)
+            val deviceId = HandsDeviceId.get(appContext)
+            val languageTag =
                 handsUpdateLanguageTag(
+                    appLanguageTag = RaftHostStrings.appLocaleLanguageTag(),
+                    systemLanguageTag = Locale.getDefault().toLanguageTag()
+                )
+            val cacheKey =
+                HandsUpdateStatusCacheKey(
+                    appSlug = updateRoute.appSlug,
+                    channel = updateRoute.channel,
+                    arch = arch,
+                    languageTag = languageTag,
+                    deltaEnabled = updateRoute.deltaEnabled,
+                )
+            handsUpdateStatusCoalescer.getOrFetch(cacheKey) {
+                checkHandsUpdateWithParams(
+                    install = false,
+                    arch = arch,
+                    updateRoute = updateRoute,
+                    deviceId = deviceId,
+                    languageTag = languageTag,
+                )
+            }
+        }
+
+    private suspend fun checkHandsUpdate(install: Boolean = true): Map<String, Any> {
+        val (arch, updateRoute, deviceId, languageTag) =
+            withContext(Dispatchers.IO) {
+                val resolvedArch = handsUpdateArch(appContext)
+                val resolvedRoute = handsUpdateRouteForRuntime(appContext)
+                val resolvedDeviceId = HandsDeviceId.get(appContext)
+                val resolvedLanguageTag =
+                    handsUpdateLanguageTag(
                         appLanguageTag = RaftHostStrings.appLocaleLanguageTag(),
                         systemLanguageTag = Locale.getDefault().toLanguageTag()
+                    )
+                HandsUpdateCheckParams(
+                    arch = resolvedArch,
+                    updateRoute = resolvedRoute,
+                    deviceId = resolvedDeviceId,
+                    languageTag = resolvedLanguageTag,
                 )
+            }
+        return checkHandsUpdateWithParams(
+            install = install,
+            arch = arch,
+            updateRoute = updateRoute,
+            deviceId = deviceId,
+            languageTag = languageTag,
+        )
+    }
+
+    private data class HandsUpdateCheckParams(
+        val arch: String?,
+        val updateRoute: HandsUpdateRoute,
+        val deviceId: String,
+        val languageTag: String,
+    )
+
+    private suspend fun checkHandsUpdateWithParams(
+        install: Boolean,
+        arch: String?,
+        updateRoute: HandsUpdateRoute,
+        deviceId: String,
+        languageTag: String,
+    ): Map<String, Any> {
         if (updateRoute.deltaEnabled) {
             return checkHandsDeltaUpdate(
                     install = install,
@@ -7860,6 +7933,7 @@ internal class RaftBridgeModule(
                         },
                         authStore = authStore
                 ) { before, after ->
+                    handsUpdateStatusCoalescer.invalidate()
                     RaftShareSuggestionsHostProvider.clear("api_environment_changed")
                     AndroidAppScopeRealtimeOwner.disconnectForSessionEnd("api_environment_changed")
                     RaftAppLog.record(
@@ -10459,6 +10533,8 @@ internal class RaftBridgeModule(
         private val handsUpdateDownloadLock = Any()
         private val handsDownloadCompleteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val handsDeltaUpdateCallOwner = HandsDeltaUpdateCallOwner()
+        private val handsUpdateStatusCoalescer =
+            HandsUpdateStatusCoalescer(fetchScope = handsDownloadCompleteScope)
         @Volatile private var pendingHandsAutoInstallKey: String? = null
         @Volatile private var wifiPreloadAttemptedVersionCode: Long = 0L
         private const val REQUEST_NOTIFICATIONS_CODE = 4207
@@ -10596,6 +10672,7 @@ internal class RaftBridgeModule(
         }
 
         private fun emitHandsUpdateStatusEvent() {
+            handsUpdateStatusCoalescer.invalidate()
             postAndroidAppScopeEvent(
                     eventName = RAFT_APP_UPDATE_EVENT,
                     eventData = JSONObject().put("source", "android")

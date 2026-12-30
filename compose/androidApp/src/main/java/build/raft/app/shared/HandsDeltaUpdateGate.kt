@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 
 internal const val HANDS_DELTA_ALPHA_APPLICATION_ID = "build.raft.app.alpha"
@@ -946,6 +947,127 @@ internal fun handsUpdateEventLogLine(
 
 internal fun handsUpdateEventShouldRefresh(name: String): Boolean =
     name == "state_changed" || name == "patch_started" || name == "patch_fallback"
+
+/** Coalescing window for passive `handsUpdateStatus` checks (#wg-mobile-feedback:#401). */
+internal const val HANDS_UPDATE_STATUS_CACHE_TTL_MS: Long = 15_000L
+
+internal data class HandsUpdateStatusCacheKey(
+    val appSlug: String,
+    val channel: String,
+    val arch: String?,
+    val languageTag: String,
+    val deltaEnabled: Boolean,
+)
+
+/**
+ * Whether a passive `handsUpdateStatus` response is safe to reuse for [HANDS_UPDATE_STATUS_CACHE_TTL_MS].
+ * Errors and active download/install transactions always read live state on the next request.
+ */
+internal fun handsUpdateStatusPayloadIsCacheable(payload: Map<String, Any>): Boolean {
+    if (payload["status"] != "ok") return false
+    val errorCode = (payload["updateCheckErrorCode"] as? String).orEmpty()
+    if (errorCode.isNotBlank()) return false
+    val state =
+        SharedSettingsUpdateTransactionState.fromWire(
+            (payload["updateTransactionState"] as? String).orEmpty()
+        )
+    if (state == SharedSettingsUpdateTransactionState.Failed) return false
+    return !state.hasInFlightTarget()
+}
+
+/**
+ * Single-flight in-flight coalescing + short TTL cache for passive `handsUpdateStatus` checks
+ * (#wg-mobile-feedback:#401). Runs actual fetches on [fetchScope] (IO) so cancelling one UI
+ * caller's coroutine never aborts a shared in-flight check for other callers, and [invalidate]
+ * bumps a generation fence so explicit checks/installs/channel switches/SDK state events never
+ * observe or cache stale status.
+ */
+internal class HandsUpdateStatusCoalescer(
+    private val fetchScope: CoroutineScope,
+    private val ttlMs: Long = HANDS_UPDATE_STATUS_CACHE_TTL_MS,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private data class CachedEntry(
+        val key: HandsUpdateStatusCacheKey,
+        val payload: Map<String, Any>,
+        val cachedAtMs: Long,
+        val generation: Long,
+    )
+
+    private data class InFlightEntry(
+        val key: HandsUpdateStatusCacheKey,
+        val generation: Long,
+        val deferred: Deferred<Map<String, Any>>,
+    )
+
+    private val lock = Any()
+    private var generation: Long = 0L
+    private var cached: CachedEntry? = null
+    private val inFlight = mutableMapOf<HandsUpdateStatusCacheKey, InFlightEntry>()
+
+    fun invalidate() {
+        synchronized(lock) {
+            generation += 1L
+            cached = null
+            inFlight.clear()
+        }
+    }
+
+    suspend fun getOrFetch(
+        key: HandsUpdateStatusCacheKey,
+        fetch: suspend () -> Map<String, Any>,
+    ): Map<String, Any> {
+        val deferred: Deferred<Map<String, Any>> =
+            synchronized(lock) {
+                val now = nowMs()
+                val existingCache = cached
+                if (
+                    existingCache != null &&
+                    existingCache.generation == generation &&
+                    existingCache.key == key &&
+                    (now - existingCache.cachedAtMs) < ttlMs
+                ) {
+                    return existingCache.payload
+                }
+                val running = inFlight[key]
+                if (running != null && running.generation == generation && running.deferred.isActive) {
+                    running.deferred
+                } else {
+                    val fetchGeneration = generation
+                    var createdEntry: InFlightEntry? = null
+                    val created =
+                        fetchScope.async {
+                            try {
+                                val result = fetch()
+                                synchronized(lock) {
+                                    if (generation == fetchGeneration && handsUpdateStatusPayloadIsCacheable(result)) {
+                                        cached =
+                                            CachedEntry(
+                                                key = key,
+                                                payload = result,
+                                                cachedAtMs = nowMs(),
+                                                generation = fetchGeneration,
+                                            )
+                                    }
+                                }
+                                result
+                            } finally {
+                                synchronized(lock) {
+                                    if (inFlight[key] === createdEntry) {
+                                        inFlight.remove(key)
+                                    }
+                                }
+                            }
+                        }
+                    val entry = InFlightEntry(key = key, generation = fetchGeneration, deferred = created)
+                    createdEntry = entry
+                    inFlight[key] = entry
+                    created
+                }
+            }
+        return deferred.await()
+    }
+}
 
 private fun String?.handsLogToken(): String =
     this

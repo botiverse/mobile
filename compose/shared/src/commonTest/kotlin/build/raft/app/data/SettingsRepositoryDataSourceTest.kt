@@ -1,8 +1,10 @@
 package build.raft.app.data
 
 import build.raft.app.englishErrorPresentationStringsForTest
+import build.raft.app.model.ServerId
 import build.raft.app.network.MultipartFile
 import build.raft.app.resolve
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -1835,6 +1837,7 @@ class SettingsRepositoryDataSourceTest {
         private val responseCode: Int = 200,
         private val errorJson: String? = """{"error":"failed"}""",
         private val onAccountPatch: (suspend () -> Unit)? = null,
+        private val onSidebarOrderGet: (suspend () -> Unit)? = null,
     ) : RaftNetworkClient {
         private var currentConnectedAppClientsJson = connectedAppClientsJson
         private var currentServerPushMode =
@@ -2033,8 +2036,10 @@ class SettingsRepositoryDataSourceTest {
                     translationBodies += bodyText.orEmpty()
                     response(translationUpdateJson)
                 }
-                normalized.matches(Regex("""servers/[^/]+/sidebar-order""")) && method == "GET" ->
+                normalized.matches(Regex("""servers/[^/]+/sidebar-order""")) && method == "GET" -> {
+                    onSidebarOrderGet?.invoke()
                     response(sidebarOrderJson)
+                }
                 normalized.matches(Regex("""servers/[^/]+/sidebar-order""")) && method == "PATCH" -> {
                     sidebarBodies += bodyText.orEmpty()
                     response(sidebarOrderUpdateJson)
@@ -2235,6 +2240,78 @@ class SettingsRepositoryDataSourceTest {
             assertIs<DataResult.Content<SettingsComputersSnapshot>>(repository.getComputers())
             assertTrue(network.requestLog.any { it.contains("servers/server-1/machines") }, "role=$unknownRole")
         }
+    }
+
+    @Test
+    fun concurrentSidebarOrderReadsForSameServerShareSingleHttpRequest() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var getCalls = 0
+        val network =
+            FakeSettingsNetworkClient(
+                onSidebarOrderGet = {
+                    getCalls += 1
+                    started.complete(Unit)
+                    release.await()
+                }
+            )
+        val repository =
+            RealSettingsRepository(
+                sessionStore = sampleStore(),
+                networkClient = network,
+            )
+
+        val first = async(start = CoroutineStart.UNDISPATCHED) { repository.getServerSidebarOrder(ServerId("server-1")) }
+        started.await()
+        val second = async(start = CoroutineStart.UNDISPATCHED) { repository.getServerSidebarOrder(ServerId("server-1")) }
+        val third = async(start = CoroutineStart.UNDISPATCHED) { repository.getServerSidebarOrder(ServerId("server-1")) }
+        release.complete(Unit)
+
+        assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(first.await())
+        assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(second.await())
+        assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(third.await())
+        assertEquals(1, getCalls)
+    }
+
+    @Test
+    fun sidebarOrderPatchEvictsPrePatchInFlightGetSoPostPatchReadFetchesFresh(): Unit = runBlocking {
+        val prePatchGetStarted = CompletableDeferred<Unit>()
+        val releasePrePatchGet = CompletableDeferred<Unit>()
+        var getCalls = 0
+        val network =
+            FakeSettingsNetworkClient(
+                onSidebarOrderGet = {
+                    val call = ++getCalls
+                    if (call == 1) {
+                        prePatchGetStarted.complete(Unit)
+                        releasePrePatchGet.await()
+                    }
+                }
+            )
+        val repository =
+            RealSettingsRepository(
+                sessionStore = sampleStore(),
+                networkClient = network,
+            )
+
+        val prePatchGet = async(start = CoroutineStart.UNDISPATCHED) { repository.getServerSidebarOrder(ServerId("server-1")) }
+        prePatchGetStarted.await()
+
+        // PATCH completes while the pre-PATCH GET is still in flight; it must evict the stale GET
+        // entry so a subsequent GET issues a fresh request instead of joining the pre-PATCH read.
+        assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(
+            repository.updateServerSidebarOrder(
+                SettingsServerSidebarOrderUpdateRequest(channelSortMode = "alpha")
+            )
+        )
+        assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(
+            repository.getServerSidebarOrder(ServerId("server-1"))
+        )
+        assertEquals(2, getCalls)
+
+        releasePrePatchGet.complete(Unit)
+        assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(prePatchGet.await())
+        Unit
     }
 
     private fun sampleStore(session: StoredAuthSession = sampleSession()): RaftAuthSessionStore =

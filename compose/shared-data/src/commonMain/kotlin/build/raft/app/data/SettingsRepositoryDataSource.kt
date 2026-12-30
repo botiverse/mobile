@@ -6,7 +6,10 @@ import build.raft.app.resources.*
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
 import build.raft.app.network.MultipartFile
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -334,6 +337,9 @@ class RealSettingsRepository(
     private val secondFactorStepUpRepository = SecondFactorStepUpRepository(networkClient)
     private val deviceLoginApprovalRepository = DeviceLoginApprovalRepository(networkClient)
     private val computerPairingRepository = ComputerPairingRepository(networkClient)
+    private val sidebarOrderFetchLock = SynchronizedObject()
+    private val sidebarOrderFetchInFlight =
+        mutableMapOf<String, CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>?>>()
 
     override suspend fun describeDeviceLogin(userCode: String): DataResult<DeviceLoginRequest> =
         deviceLoginApprovalRepository.describe(userCode)
@@ -2328,38 +2334,82 @@ class RealSettingsRepository(
         return result
     }
 
-    private suspend fun fetchServerSidebarOrder(serverId: String): DataResult<SettingsServerSidebarOrderSnapshot> =
-        executeTypedSettings(
-            source = "settings_server_sidebar_order",
-            contractCode = "settings_server_sidebar_order_contract_mismatch",
-            block = { networkClient.settingsServerSidebarOrder(DataRequestPriority.Visible, serverId) },
-            errorTextDecoder = HomeNetworkResponse::settingsServerSectionRouteErrorTextOrNull,
-            mapper = { bodyText ->
-                parseSharedSettingsSidebarOrder(bodyText)
-                    ?: settingsContractMismatch("settings_server_sidebar_order_contract_mismatch")
+    private suspend fun fetchServerSidebarOrder(serverId: String): DataResult<SettingsServerSidebarOrderSnapshot> {
+        while (true) {
+            var existing: CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>?>? = null
+            var created: CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>?>? = null
+            synchronized(sidebarOrderFetchLock) {
+                val inFlight = sidebarOrderFetchInFlight[serverId]
+                if (inFlight != null) {
+                    existing = inFlight
+                } else {
+                    val next = CompletableDeferred<DataResult<SettingsServerSidebarOrderSnapshot>?>()
+                    sidebarOrderFetchInFlight[serverId] = next
+                    created = next
+                }
             }
-        )
+            if (existing != null) {
+                val joined = existing!!.await()
+                if (joined != null) return joined
+                continue
+            }
+            val active = created!!
+            var outcome: DataResult<SettingsServerSidebarOrderSnapshot>? = null
+            try {
+                val fetched =
+                    executeTypedSettings(
+                        source = "settings_server_sidebar_order",
+                        contractCode = "settings_server_sidebar_order_contract_mismatch",
+                        block = { networkClient.settingsServerSidebarOrder(DataRequestPriority.Visible, serverId) },
+                        errorTextDecoder = HomeNetworkResponse::settingsServerSectionRouteErrorTextOrNull,
+                        mapper = { bodyText ->
+                            parseSharedSettingsSidebarOrder(bodyText)
+                                ?: settingsContractMismatch("settings_server_sidebar_order_contract_mismatch")
+                        }
+                    )
+                outcome = fetched
+                return fetched
+            } finally {
+                synchronized(sidebarOrderFetchLock) {
+                    if (sidebarOrderFetchInFlight[serverId] === active) {
+                        sidebarOrderFetchInFlight.remove(serverId)
+                    }
+                }
+                active.complete(outcome)
+            }
+        }
+    }
 
     private suspend fun settingsUpdateServerSidebarOrder(
         serverId: String,
         request: SettingsServerSidebarOrderUpdateRequest
-    ): DataResult<SettingsServerSidebarOrderSnapshot> =
-        executeTypedSettings(
-            source = "settings_server_sidebar_order_update",
-            contractCode = "settings_server_sidebar_order_contract_mismatch",
-            block = {
-                networkClient.updateSettingsServerSidebarOrder(
-                    DataRequestPriority.Foreground,
-                    serverId,
-                    buildSharedSettingsServerSidebarOrderUpdateBody(request)
-                )
-            },
-            errorTextDecoder = HomeNetworkResponse::settingsServerActionRouteErrorTextOrNull,
-            mapper = { bodyText ->
-                parseSharedSettingsSidebarOrder(bodyText)
-                    ?: settingsContractMismatch("settings_server_sidebar_order_contract_mismatch")
+    ): DataResult<SettingsServerSidebarOrderSnapshot> {
+        synchronized(sidebarOrderFetchLock) {
+            sidebarOrderFetchInFlight.remove(serverId)
+        }
+        return try {
+            executeTypedSettings(
+                source = "settings_server_sidebar_order_update",
+                contractCode = "settings_server_sidebar_order_contract_mismatch",
+                block = {
+                    networkClient.updateSettingsServerSidebarOrder(
+                        DataRequestPriority.Foreground,
+                        serverId,
+                        buildSharedSettingsServerSidebarOrderUpdateBody(request)
+                    )
+                },
+                errorTextDecoder = HomeNetworkResponse::settingsServerActionRouteErrorTextOrNull,
+                mapper = { bodyText ->
+                    parseSharedSettingsSidebarOrder(bodyText)
+                        ?: settingsContractMismatch("settings_server_sidebar_order_contract_mismatch")
+                }
+            )
+        } finally {
+            synchronized(sidebarOrderFetchLock) {
+                sidebarOrderFetchInFlight.remove(serverId)
             }
-        )
+        }
+    }
 
     private suspend fun fetchServerOrder(): DataResult<SettingsServerOrderSnapshot> =
         executeTypedSettings(
