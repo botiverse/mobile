@@ -168,4 +168,54 @@ class ActivityReadHoldAckRereadTest {
         overlay.confirmRead(overlayOwner, row.key, again, "105")
         assertFalse(overlay.holds(overlayOwner, rowAt(107, unread = 2)))
     }
+
+    @Test
+    fun aNeverReadNonJointRowFallsBackToLatestActivitySeqForKeptJudgment() {
+        // #raft-architecture:#81 Case 4: a never-before-read DM has `readState: absent`
+        // (`readStateLatestActivitySeq == null`), while `latestActivitySeq` is canonical ("30534801").
+        // Confirming the first read at 30534801 must not treat the kept answer as unknown and fire `row_unjudged`.
+        val overlay = ActivityLocalMutationOverlay(nowMillis = { 0L })
+        val absentDm =
+            activityItem("dm-1", unreadCount = 1).copy(
+                latestActivitySeq = "30534801",
+                readStateLatestActivitySeq = null,
+                readStateAbsent = true,
+            )
+        val generation = overlay.remember(overlayOwner, absentDm, readCursor = true)!!
+        assertTrue(overlay.holds(overlayOwner, absentDm))
+        assertEquals(
+            ActivityReadAckOutcome.Held,
+            overlay.confirmRead(overlayOwner, absentDm.key, generation, ackSeq = "30534801"),
+            "ack covering latestActivitySeq asks no spurious row_unjudged",
+        )
+
+        // A kept answer at a higher canonical latestActivitySeq still asks for a reread when the ack falls short.
+        val newerAbsentDm = absentDm.copy(latestActivitySeq = "30534900")
+        val generation2 = overlay.remember(overlayOwner, absentDm, readCursor = true)!!
+        assertTrue(overlay.holds(overlayOwner, newerAbsentDm))
+        assertEquals(
+            ActivityReadAckOutcome.Reread,
+            overlay.confirmRead(overlayOwner, absentDm.key, generation2, ackSeq = "30534801"),
+            "ack behind kept latestActivitySeq still rereads",
+        )
+    }
+
+    @Test
+    fun inFlightToSeqReadReleasesImmediatelyOnServedAnswerPastCap() {
+        // #raft-architecture:#81 Cases 1 & 3: a bounded ToSeq(100) hold keeps pending-local-read true,
+        // still holds answers at <= 100 (including quiet-line frontier 102), and releases immediately on 105.
+        val overlay = ActivityLocalMutationOverlay(nowMillis = { 0L })
+        val row = rowAt(100, unread = 1)
+        overlay.remember(overlayOwner, row, readCapSeq = "100", readCursor = true, ackSeq = null)!!
+        assertTrue(overlay.hasPendingLocalRead(overlayOwner, row.key), "in-flight ToSeq stays pending until ack")
+        assertTrue(overlay.holds(overlayOwner, rowAt(100, unread = 1)), "same seq stays held")
+        assertTrue(
+            overlay.holds(overlayOwner, rowAt(100, unread = 1).copy(readStateLatestActivitySeq = "102")),
+            "quiet-line frontier above cap with latestActivitySeq <= cap stays held",
+        )
+        assertFalse(
+            overlay.holds(overlayOwner, rowAt(105, unread = 3)),
+            "newer unread messages past ToSeq cap release immediately instead of waiting for ack",
+        )
+    }
 }
