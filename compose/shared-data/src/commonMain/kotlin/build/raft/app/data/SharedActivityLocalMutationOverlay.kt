@@ -234,6 +234,12 @@ import kotlin.time.TimeSource
     liveCountedSeq: String? = null,
     /** This device's write answered ([ActivityLocalMutationOverlay.confirmRead]). */
     acked: Boolean = false,
+    /**
+     * #raft-architecture:#81: bounded target of an in-flight `ToSeq` read (null for unbounded `read-all`).
+     * A `ToSeq(seq)` read can never cover activity past `seq`, so served answers past `readCapSeq` release
+     * immediately instead of hiding unread messages until the ack fires `row_unjudged`.
+     */
+    readCapSeq: String? = null,
 ): Boolean {
     // A row read with no seq (an anchor-only marker, an old server): no cursor to compare, as before. Nor once the
     // write answered with no `maxReadSeq`: no cursor to hold by, so a newer marker ends it (web: no ack hold then).
@@ -241,7 +247,8 @@ import kotlin.time.TimeSource
     val served = seq ?: return false
     val threadAdvanced = !held.isThread || replyCount > held.replyCount
     if (!threadAdvanced && !held.storageFrontier) return false
-    val pastAck = ackSeq != null && compareActivitySeq(served, ackSeq) > 0
+    val effectiveCap = ackSeq ?: readCapSeq
+    val pastAck = effectiveCap != null && compareActivitySeq(served, effectiveCap) > 0
     val hasLiveCounted = liveCountedSeq != null && compareActivitySeq(served, liveCountedSeq) >= 0
     return pastAck || hasLiveCounted
 }
@@ -501,7 +508,14 @@ private const val ActivityKeptUnknown = "unknown"
         }
 
     private fun Entry.higherKept(item: InboxItem): String {
-        val served = item.activityOverlayMarker().seq ?: return ActivityKeptUnknown
+        // #raft-architecture:#81: a never-before-read non-joint conversation serves `readState: { kind: "absent" }`
+        // (`activityOverlayMarker().seq == null`), while `latestActivitySeq` is in the same server-global seq space
+        // as `maxReadSeq`; fall back to it so the first read's ack does not mistake it for unknown and fire a
+        // spurious `row_unjudged` re-read. Joint rows still stay unknown because display seqs are not comparable.
+        val served =
+            item.activityOverlayMarker().seq
+                ?: item.latestActivitySeq?.takeIf { !item.isJointActivityRow() && isCanonicalActivitySeq(it) }
+                ?: return ActivityKeptUnknown
         val kept = keptSeq ?: return served
         if (kept == ActivityKeptUnknown) return kept
         return if (compareActivitySeq(served, kept) > 0) served else kept
@@ -527,10 +541,19 @@ private const val ActivityKeptUnknown = "unknown"
             if (entry.generation != generation) return@synchronized ActivityReadAckOutcome.NotArmed
             val ack = ackSeq?.takeIf(::isCanonicalActivitySeq)
             val nextAck = entry.higherAck(ack)
+            val nextReadCapSeq =
+                if (!entry.keepsMention && nextAck != null && entry.readCapSeq != null &&
+                    compareActivitySeq(nextAck, entry.readCapSeq) > 0
+                ) {
+                    nextAck
+                } else {
+                    entry.readCapSeq
+                }
             scoped[key] =
                 entry.copy(
                     expiresAtMillis = nowMillis() + holdMillis,
                     ackSeq = nextAck,
+                    readCapSeq = nextReadCapSeq,
                     acked = entry.readCursor || entry.acked,
                     keptSeq = null,
                     // Tenny (#67 480ca4ee): a live message the ack covers was read too (the read reached it on the
@@ -746,7 +769,13 @@ private const val ActivityKeptUnknown = "unknown"
                 when {
                     entry.marker.joint && entry.marker.anchor != null -> jointReadHoldEnds(item, entry.marker)
                     entry.readCursor ->
-                        item.activityOverlayMarker().isPastReadAck(entry.marker, entry.ackSeq, entry.liveCountedSeq, entry.acked) &&
+                        item.activityOverlayMarker().isPastReadAck(
+                            entry.marker,
+                            entry.ackSeq,
+                            entry.liveCountedSeq,
+                            entry.acked,
+                            entry.readCapSeq,
+                        ) &&
                             !servedWithinRead(entry, item)
                     else -> item.activityOverlayMarker().isNewerThan(entry.marker)
                 }

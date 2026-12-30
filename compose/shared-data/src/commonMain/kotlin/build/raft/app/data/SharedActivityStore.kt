@@ -7761,9 +7761,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         return outcome
     }
 
+    // #raft-architecture:#81: only an explicit or rewound Mark as Unread drops an active local read hold.
+    // `ActivityLedgerFoldOutcome.Forget` (from a lagging `readState: { kind: "absent" }` answer right after
+    // a conversation's very first v1 read) clears the ledger checkpoint and readSeq without wiping out an
+    // active `readOverlay` hold (matching web `readStateSync.ts` `consumeReadStateSnapshot` on `absent`).
     private fun ActivityLedgerFoldOutcome.dropsReadHold(): Boolean =
-        this == ActivityLedgerFoldOutcome.Forget ||
-            (this is ActivityLedgerFoldOutcome.Events && ActivityLedgerFoldEvent.MarkUnread in events)
+        this is ActivityLedgerFoldOutcome.Events && ActivityLedgerFoldEvent.MarkUnread in events
 
     /**
      * #raft-architecture:#67 (Tenny f9020bd2): a live message that counts as unread on a listed row and is past what
@@ -12618,13 +12621,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // Pending until the coordinator reports this channel's write result
             // (handleReadReceiptResult); the hold starts at server confirmation.
             val (unreadOnly, wholeRead) = matchingUnread.partition { item -> item.key in unreadOnlyKeys }
+            val toSeqCap = (prediction.target as? ReadReceiptTarget.ToSeq)?.seq
             // A row whose @ stays: its hold reaches no further than the read, so the @ after it stays lit.
+            // #raft-architecture:#81: a bounded `ToSeq` read also caps `wholeRead` at `toSeqCap` while in flight
+            // (leaving `readSeq`/ack null until server confirmation so `hasPendingLocalRead` stays true), so a
+            // newer served answer past `toSeqCap` releases immediately instead of hiding unread messages until
+            // the ack triggers `row_unjudged` (web only holds unbounded `read-all` in flight).
             val generations =
-                rememberUnreadCleared(overlayOwner(current), wholeRead) +
+                rememberUnreadCleared(
+                    overlayOwner(current),
+                    wholeRead,
+                    readCapSeq = toSeqCap,
+                ) +
                     rememberUnreadCleared(
                         overlayOwner(current),
                         unreadOnly,
-                        readSeq = (prediction.target as? ReadReceiptTarget.ToSeq)?.seq,
+                        readCapSeq = toSeqCap,
                         mentionKeptKeys = unreadOnlyKeys,
                     )
             if (generations.isNotEmpty()) {
@@ -14312,10 +14324,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         owner: ActivityOverlayOwner?,
         items: List<InboxItem>,
         readSeq: Long? = null,
+        readCapSeq: Long? = readSeq,
         mentionKeptKeys: Set<String> = emptySet(),
     ): Map<String, Long> {
         if (owner == null) return emptyMap()
-        val readCapSeq = readSeq?.takeIf { it >= 0L }?.toString()
+        val ackSeq = readSeq?.takeIf { it >= 0L }?.toString()
+        val capSeq = readCapSeq?.takeIf { it >= 0L }?.toString()
         return items
             .filter { it.unreadCount > 0 }
             .mapNotNull { item ->
@@ -14323,12 +14337,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     owner,
                     item,
                     readThroughSeq = appliedThroughLocked(item),
-                    readCapSeq = readCapSeq,
+                    readCapSeq = capSeq,
                     keepsMention = item.key in mentionKeptKeys,
                     // #raft-architecture:#67 (Tenny f9020bd2): a conversation's read is held until past its own
                     // cursor; another device's read is already persisted, so its seq is the ack.
                     readCursor = item.kind != InboxItemKind.Object,
-                    ackSeq = readCapSeq,
+                    ackSeq = ackSeq,
                 )?.let { item.key to it }
             }
             .toMap()

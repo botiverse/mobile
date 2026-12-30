@@ -471,4 +471,175 @@ class SharedActivityStoreLocalReadRereadTest {
         assertEquals(105L, pendingStore.seq(owner, ChannelId("channel-1")), "non-joint row uses higher latestActivitySeq")
         assertEquals(50L, pendingStore.seq(owner, ChannelId("joint-1")), "joint row never mixes latestActivitySeq into knownSeq")
     }
+
+    @Test
+    fun inFlightToSeqReadReleasesImmediatelyOnNewerUnreadAnswerWithoutRowUnjudgedBounce() = runTest {
+        // #raft-architecture:#81 Cases 1 & 3 (12-28 iOS thread 2.5s / 12-30 Android thread 35s):
+        // Row starts at seq=100 (unread=1). A bounded ToSeq(100) prediction clears it locally while POST /read
+        // is still in flight. A foreground refresh returns newer unread messages at seq=105 (unread=3,
+        // readStateMaxReadSeq=100). The hold must release immediately with seq_changed != none (never hold 3
+        // unread messages at 0 while advancing latestActivitySeq to 105 and then bounce back via row_unjudged).
+        val channelId = ChannelId(Shape.ReadChannel.scopeId)
+        val inbox = RecordingInbox(snapshot(listOf(row(Shape.ReadChannel, seq = 100L, unread = 1))))
+        val versions = PerReceiverStateVersionStore(InMemoryRaftKeyValueStore())
+        val flips = mutableListOf<ActivityUnreadStateFlipped>()
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                perReceiverStateVersionStore = versions,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                unreadFlipSink = { _, event -> flips += event },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(1, store.state.value.items.single().unreadCount)
+
+        store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptPrediction(
+                ReadReceiptPrediction(owner, channelId, 1L, ReadReceiptTarget.ToSeq(100L))
+            )
+        )
+        runCurrent()
+        assertEquals(0, store.state.value.items.single().unreadCount)
+
+        val newerServerRow =
+            row(Shape.ReadChannel, seq = 105L, unread = 3)
+                .copy(readStateMaxReadSeq = "100", readStateVersion = 2L)
+        inbox.list = snapshot(listOf(newerServerRow))
+        inbox.rows = snapshot(listOf(newerServerRow))
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(3, store.state.value.items.single().unreadCount, "newer unread messages past ToSeq(100) show immediately")
+        assertEquals("105", store.state.value.items.single().latestActivitySeq)
+        val toUnreadFlip = flips.single { it.direction == ActivityUnreadFlipDirection.ToUnread }
+        assertEquals(ActivityUnreadFlipCause.NewerActivity, toUnreadFlip.cause)
+        assertEquals(ActivityUnreadSeqChange.Both, toUnreadFlip.seqChanged)
+
+        // When the in-flight ToSeq(100) POST later acks, no spurious row_unjudged reread is triggered.
+        store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptResult(
+                ReadReceiptRequest.ToSeq(channelId, 100L, owner, revision = 1L),
+                succeeded = true,
+                maxReadSeq = 100L,
+                readStateVersion = 2L,
+            )
+        )
+        advanceTimeBy(ActivityRowRereadDelayMillis + 100L)
+        runCurrent()
+        assertEquals(0, inbox.rowReads, "no spurious row_unjudged reread after ToSeq ack")
+        assertEquals(3, store.state.value.items.single().unreadCount, "row remains accurately unread at 3")
+    }
+
+    @Test
+    fun firstOpenReadOnAbsentFrontierSurvivesLaggingAbsentAnswerAfterV1Socket() = runTest {
+        // #raft-architecture:#81 Case 4 (12-29 04:29 iOS DM 2.5s open_read_reverted):
+        // A never-before-read DM (`readState: absent`, `readStateLatestActivitySeq = null`,
+        // `latestActivitySeq = 30534801`, `unread = 1`) is opened from Activity (`open_read` / read-all).
+        // 1) A lagging refresh arrives while POST /read-all is in flight (still absent + unread=1): kept read.
+        // 2) POST /read-all returns v1/30534801 and socket `read_state:updated` v1 arrives: `higherKept` uses
+        //    `latestActivitySeq` so confirmRead returns Held (zero spurious `row_unjudged` row reads).
+        // 3) Even if a subsequent refresh starts after v1 and hits lagging RisingWave still returning
+        //    `readStateAbsent = true, unread = 1`, `Forget` does not wipe out the active local read hold,
+        //    preventing `open_read_reverted` until RisingWave catches up with v1.
+        val dmChannelId = ChannelId("dm-first-read")
+        val initialDm =
+            activityItem(dmChannelId.value, unreadCount = 1).copy(
+                key = "dm:${dmChannelId.value}",
+                kind = build.raft.app.model.InboxItemKind.DirectMessage,
+                channelKind = ConversationKind.DirectMessage,
+                hasMention = false,
+                latestActivitySeq = "30534801",
+                readStateLatestActivitySeq = null,
+                readStateMaxReadSeq = null,
+                readStateVersion = null,
+                readStateAbsent = true,
+            )
+        val inbox = RecordingInbox(snapshot(listOf(initialDm)))
+        val versions = PerReceiverStateVersionStore(InMemoryRaftKeyValueStore())
+        val flips = mutableListOf<ActivityUnreadStateFlipped>()
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                perReceiverStateVersionStore = versions,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                unreadFlipSink = { _, event -> flips += event },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(1, store.state.value.items.single().unreadCount)
+
+        // Open the unread DM (open_read -> noteOpened + ReadReceiptTarget.All).
+        store.dispatch(SharedActivityIntent.RowOpened(initialDm))
+        store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptPrediction(
+                ReadReceiptPrediction(owner, dmChannelId, 1L, ReadReceiptTarget.All),
+            )
+        )
+        runCurrent()
+        assertEquals(0, store.state.value.items.single().unreadCount)
+
+        // Refresh while POST /read-all is still in flight returns lagging absent row.
+        inbox.list = snapshot(listOf(initialDm))
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(0, store.state.value.items.single().unreadCount, "held read while POST /read-all is in flight")
+
+        // POST /read-all acks with v1 / 30534801 and socket delivers read_state:updated v1.
+        store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptResult(
+                ReadReceiptRequest.All(dmChannelId, owner, revision = 1L),
+                succeeded = true,
+                maxReadSeq = 30534801L,
+                readStateVersion = 1L,
+            )
+        )
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                PerReceiverReadStateChanged(
+                    serverId = ServerId("server-1"),
+                    scopes = listOf(PerReceiverReadStateScope(dmChannelId, maxReadSeq = 30534801L, readStateVersion = 1L)),
+                )
+            )
+        )
+        advanceTimeBy(ActivityRowRereadDelayMillis + 100L)
+        runCurrent()
+        assertEquals(0, inbox.rowReads, "first read ack covering latestActivitySeq must not trigger spurious row_unjudged")
+
+        // A later refresh starts AFTER v1 was accepted, yet hits lagging RisingWave still serving `readStateAbsent = true`.
+        advanceTimeBy(1_000L)
+        inbox.list = snapshot(listOf(initialDm))
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(
+            0,
+            store.state.value.items.single().unreadCount,
+            "lagging absent answer must not wipe out active local read hold or revert open_read",
+        )
+        assertTrue(
+            flips.none { it.direction == ActivityUnreadFlipDirection.ToUnread },
+            "no open_read_reverted flip: $flips",
+        )
+
+        // Once RisingWave catches up with v1 (unread=0, version=1), the checkpoint re-accepts cleanly.
+        val caughtUpDm =
+            initialDm.copy(
+                unreadCount = 0,
+                readStateAbsent = false,
+                readStateVersion = 1L,
+                readStateMaxReadSeq = "30534801",
+                readStateLatestActivitySeq = "30534801",
+            )
+        inbox.list = snapshot(listOf(caughtUpDm))
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(0, store.state.value.items.single().unreadCount)
+    }
 }
