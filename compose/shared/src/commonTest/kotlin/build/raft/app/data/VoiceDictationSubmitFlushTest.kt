@@ -351,9 +351,10 @@ class VoiceDictationSubmitFlushTest {
         assertFalse(restartJob.await())
         assertFalse(cRestart.state.value.awaitingSubmitFinal)
 
-        // 5. Already manually edited while Listening -> shouldWaitForSubmitFlush() is false (0 ms).
+        // 5. Already manually edited inside dictated span while Listening (no post-edit speech yet)
+        //    -> shouldWaitForSubmitFlush() is false (0 ms).
         val (cDetached, _) = createPendingController()
-        cDetached.onUserEditedComposer("Draft words!")
+        cDetached.onUserEditedComposer("Draft edit")
         assertFalse(cDetached.shouldWaitForSubmitFlush())
     }
 

@@ -181,7 +181,7 @@ class VoiceDictationProvisionalRangeTest {
         // 4) Edit inside span detaches provisional text without overwriting user edit (#triage:#1047).
         val editedSpan = VoiceDictationComposerSpan(baseText = "")
         assertNotNull(editedSpan.applyText("draft", stableLen = 0))
-        editedSpan.onUserEditedComposer("my draft")
+        editedSpan.onUserEditedComposer("my edit")
         assertNull(editedSpan.lastProvisionalRange)
         assertNull(editedSpan.discardProvisional())
     }

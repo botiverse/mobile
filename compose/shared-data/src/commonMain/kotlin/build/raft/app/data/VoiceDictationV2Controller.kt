@@ -562,7 +562,8 @@ class VoiceDictationComposerSpan(
             }
             common >= spanEnd -> suffix = composerText.substring(spanEnd)
             else -> {
-                onUserEditedComposer(composerText)
+                ignoreSubsequentText = true
+                lastProvisionalRange = null
                 return
             }
         }
@@ -1163,6 +1164,7 @@ class VoiceDictationV2Controller(
                 val activeKey = activeAppKey ?: return false
                 val tag = sessionsByKey[activeKey] ?: return false
                 if (tag.span.ignoreSubsequentText) return false
+                if (tag.span.frozenServerText.isNotEmpty() && tag.span.lastText.isEmpty()) return false
                 stateFlow.value.hasVisibleProvisionalRange()
             }
         return engine!!.shouldWaitForSubmitFlush(hasProvisionalRange = hasProvisional)

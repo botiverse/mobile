@@ -58,7 +58,11 @@ class VoiceDictationMidEditTest {
         // Subsequent speech has a confirmed part ("ok") and provisional part ("draft").
         val live = assertNotNull(span.applyText("first sentence ok draft", stableLen = 17))
         assertEquals("edited first ok draft", live.composerText)
-        assertEquals(VoiceDictationTextRange(16, 21), live.provisionalRange)
+        assertEquals(VoiceDictationTextRange(15, 21), live.provisionalRange)
+        assertEquals(
+            VoiceDictationTextRange(16, 21),
+            trimVoiceDictationProvisionalRange(live.composerText, live.provisionalRange),
+        )
 
         // discardProvisional keeps confirmed "ok" without double-running detached extraction.
         val trimmed = assertNotNull(span.discardProvisional())
@@ -153,14 +157,15 @@ class VoiceDictationMidEditTest {
     fun httpFallbackStripsDetachedFrozenPrefix() {
         val span = VoiceDictationComposerSpan(baseText = "")
         assertEquals("first part", assertNotNull(span.applyText("first part", stableLen = 10)).composerText)
-        span.onUserEditedComposer("edited first part", selectionStart = 17, selectionEnd = 17)
+        // Edit inside the delivered span so "first part" is frozen (a pure prefix insertion shifts instead of detaching).
+        span.onUserEditedComposer("edited part", selectionStart = 11, selectionEnd = 11)
 
         assertEquals(
             "second part.",
             span.stripDetachedFallbackPrefix("First part. second part."),
         )
         val fallbackApplied = assertNotNull(span.applyText("First part. second part.", stableLen = 24, refined = true))
-        assertEquals("edited first part second part.", fallbackApplied.composerText)
+        assertEquals("edited part second part.", fallbackApplied.composerText)
     }
 
     @Test
