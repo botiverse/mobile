@@ -111,6 +111,8 @@ class WorkerEndedNoticeVectorTest {
                 "\"notePresent\"",
                 "\"noteTruncatedPresent\"",
                 "\"heldMsPresent\"",
+                "\"failureClassPresent\"",
+                "\"refusalCategoryPresent\"",
             )
         for (case in cases) {
             val name = case.string("name")
@@ -211,6 +213,59 @@ class WorkerEndedNoticeVectorTest {
             )
         assertEquals("", row.expandedSystemDetails())
         assertEquals(ThreadSystemMessageCategory.System, row.threadSystemMessageCategory())
+    }
+
+    @Test
+    fun modelRefusedWorkerEndedFieldsParseFormatAndValidateAcrossDirectAndWire() {
+        val agentId = "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+        val cases =
+            listOf(
+                Triple(
+                    """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":{"kind":"agent","id":"$agentId","fallback":"Sage"},"reason":"turn_failed","failureClass":"ModelRefusedError","durationMs":720000,"handedBack":0}""",
+                    null,
+                    "Worker w6 of @Sage stopped (blocked by a safety check) after 12m: no note",
+                ),
+                Triple(
+                    """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":{"kind":"agent","id":"$agentId","fallback":"Sage"},"reason":"turn_failed","failureClass":"ModelRefusedError","refusalCategory":"cyber","durationMs":720000,"handedBack":0}""",
+                    build.raft.app.model.AgentFailedTurnRefusalCategory.Cyber,
+                    "Worker w6 of @Sage stopped (blocked by a cybersecurity safety check) after 12m: no note",
+                ),
+                Triple(
+                    """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":{"kind":"agent","id":"$agentId","fallback":"Sage"},"reason":"turn_failed","failureClass":"ModelRefusedError","refusalCategory":"bio","durationMs":720000,"handedBack":0}""",
+                    build.raft.app.model.AgentFailedTurnRefusalCategory.Bio,
+                    "Worker w6 of @Sage stopped (blocked by a biosecurity safety check) after 12m: no note",
+                ),
+            )
+        for ((raw, expectedCategory, expectedEnglish) in cases) {
+            val element = Json.parseToJsonElement(raw)
+            val direct = assertNotNull(readWorkerEndedNotice(element) as? WorkerEndedNotice.Ended, "expected accept for $raw")
+            assertEquals("ModelRefusedError", direct.failureClass)
+            assertEquals(expectedCategory, direct.refusalCategory)
+            assertEquals(expectedEnglish, workerEndedNoticeEnglish(direct))
+            val wire = coercingWireJson.decodeFromJsonElement(WireActionCardMetadata.serializer(), element)
+            assertEquals(direct, workerEndedNoticeOf(wire.toMessageItemMetadata()))
+            assertEquals(direct, readWorkerEndedNotice(direct.toJsonObject()))
+        }
+
+        val invalidRefusalPayloads =
+            listOf(
+                // failureClass is only valid when reason == turn_failed
+                """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":{"kind":"agent","id":"$agentId","fallback":"Sage"},"reason":"exited","failureClass":"ModelRefusedError","durationMs":60000,"handedBack":0}""",
+                // refusalCategory requires failureClass == ModelRefusedError
+                """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":{"kind":"agent","id":"$agentId","fallback":"Sage"},"reason":"turn_failed","refusalCategory":"cyber","durationMs":60000,"handedBack":0}""",
+                // unknown failureClass or refusalCategory
+                """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":{"kind":"agent","id":"$agentId","fallback":"Sage"},"reason":"turn_failed","failureClass":"RuntimeError","durationMs":60000,"handedBack":0}""",
+                """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":{"kind":"agent","id":"$agentId","fallback":"Sage"},"reason":"turn_failed","failureClass":"ModelRefusedError","refusalCategory":"other","durationMs":60000,"handedBack":0}""",
+                // explicit nulls are refused
+                """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":{"kind":"agent","id":"$agentId","fallback":"Sage"},"reason":"turn_failed","failureClass":null,"durationMs":60000,"handedBack":0}""",
+                """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":{"kind":"agent","id":"$agentId","fallback":"Sage"},"reason":"turn_failed","failureClass":"ModelRefusedError","refusalCategory":null,"durationMs":60000,"handedBack":0}""",
+            )
+        for (raw in invalidRefusalPayloads) {
+            val element = Json.parseToJsonElement(raw)
+            assertNull(readWorkerEndedNotice(element), "expected direct refusal for $raw")
+            val wire = coercingWireJson.decodeFromJsonElement(WireActionCardMetadata.serializer(), element)
+            assertNull(workerEndedNoticeOf(wire.toMessageItemMetadata()), "expected projected refusal for $raw")
+        }
     }
 
     private fun resource(path: String): ByteArray = checkNotNull(javaClass.getResourceAsStream(path)) { "missing $path" }.readBytes()

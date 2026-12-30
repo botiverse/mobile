@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.model.AgentFailedTurnFailureClass
+import build.raft.app.model.AgentFailedTurnRefusalCategory
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -101,6 +103,10 @@ sealed interface WorkerEndedNotice {
         val stoppedBy: String? = null,
         /** Bare handle without `@`; valid only for `waiting_on`. */
         val waitingOn: String? = null,
+        /** Set to `"ModelRefusedError"` when `reason == TurnFailed` was caused by a safety check. */
+        val failureClass: String? = null,
+        /** Optional closed safety-policy category; valid only when [failureClass] == `"ModelRefusedError"`. */
+        val refusalCategory: AgentFailedTurnRefusalCategory? = null,
         /** Non-negative safe integer duration in milliseconds. */
         val durationMs: Long,
         /** Bounded ending note text (multiline allowed, <= 500 code points); null when no note. */
@@ -123,6 +129,8 @@ sealed interface WorkerEndedNotice {
                     put("reason", JsonPrimitive(reason.wire))
                     stoppedBy?.let { put("stoppedBy", JsonPrimitive(it)) }
                     waitingOn?.let { put("waitingOn", JsonPrimitive(it)) }
+                    failureClass?.let { put("failureClass", JsonPrimitive(it)) }
+                    refusalCategory?.let { put("refusalCategory", JsonPrimitive(it.wireValue)) }
                     put("durationMs", JsonPrimitive(durationMs))
                     note?.let { put("note", JsonPrimitive(it)) }
                     if (noteTruncated) put("noteTruncated", JsonPrimitive(true))
@@ -269,6 +277,25 @@ fun readWorkerEndedNotice(actionMetadata: JsonElement?): WorkerEndedNotice? {
             if (reason != WorkerEndedNoticeEndReason.WaitingOn) return null
             rawWaitingOn.boundedWorkerHandle() ?: return null
         }
+    val rawFailureClass = metadata["failureClass"]
+    val failureClass =
+        if (rawFailureClass == null) {
+            null
+        } else {
+            val value = rawFailureClass.cardString() ?: return null
+            if (reason != WorkerEndedNoticeEndReason.TurnFailed || value != AgentFailedTurnFailureClass.ModelRefusedError.wireValue) {
+                return null
+            }
+            value
+        }
+    val rawRefusalCategory = metadata["refusalCategory"]
+    val refusalCategory =
+        if (rawRefusalCategory == null) {
+            null
+        } else {
+            if (failureClass != AgentFailedTurnFailureClass.ModelRefusedError.wireValue) return null
+            AgentFailedTurnRefusalCategory.fromWireOrNull(rawRefusalCategory.cardString()) ?: return null
+        }
     val durationMs = metadata["durationMs"].nonNegWorkerSafeInt() ?: return null
     val rawNote = metadata["note"]
     val note =
@@ -294,6 +321,8 @@ fun readWorkerEndedNotice(actionMetadata: JsonElement?): WorkerEndedNotice? {
         reason = reason,
         stoppedBy = stoppedBy,
         waitingOn = waitingOn,
+        failureClass = failureClass,
+        refusalCategory = refusalCategory,
         durationMs = durationMs,
         note = note,
         noteTruncated = noteTruncated,
@@ -314,6 +343,8 @@ private fun englishWorkerEndedReason(
     reason: WorkerEndedNoticeEndReason,
     stoppedBy: String?,
     parentMention: String,
+    failureClass: String? = null,
+    refusalCategory: AgentFailedTurnRefusalCategory? = null,
 ): String =
     when (reason) {
         WorkerEndedNoticeEndReason.Expired -> "expired"
@@ -327,8 +358,17 @@ private fun englishWorkerEndedReason(
         WorkerEndedNoticeEndReason.CouldNotFinish -> "it couldn't finish"
         WorkerEndedNoticeEndReason.Done,
         WorkerEndedNoticeEndReason.WaitingOn,
-        WorkerEndedNoticeEndReason.Exited,
-        WorkerEndedNoticeEndReason.TurnFailed -> "it hit an error"
+        WorkerEndedNoticeEndReason.Exited -> "it hit an error"
+        WorkerEndedNoticeEndReason.TurnFailed ->
+            if (failureClass == AgentFailedTurnFailureClass.ModelRefusedError.wireValue) {
+                when (refusalCategory) {
+                    AgentFailedTurnRefusalCategory.Cyber -> "blocked by a cybersecurity safety check"
+                    AgentFailedTurnRefusalCategory.Bio -> "blocked by a biosecurity safety check"
+                    null -> "blocked by a safety check"
+                }
+            } else {
+                "it hit an error"
+            }
     }
 
 /** The row's `content` for this structure: the exact English record line, the parent by fallback. */
@@ -357,7 +397,7 @@ fun workerEndedNoticeEnglish(notice: WorkerEndedNotice): String {
                     WorkerEndedNoticeEndReason.WaitingOn ->
                         "Worker ${notice.worker} of $parent paused, waiting on ${notice.waitingOn?.let { "@$it" } ?: "someone else"} (ran $duration): $noteText"
                     else ->
-                        "Worker ${notice.worker} of $parent stopped (${englishWorkerEndedReason(notice.reason, notice.stoppedBy, parent)}) after $duration: $noteText"
+                        "Worker ${notice.worker} of $parent stopped (${englishWorkerEndedReason(notice.reason, notice.stoppedBy, parent, notice.failureClass, notice.refusalCategory)}) after $duration: $noteText"
                 }
             val handedBack =
                 if (notice.handedBack > 0L) {

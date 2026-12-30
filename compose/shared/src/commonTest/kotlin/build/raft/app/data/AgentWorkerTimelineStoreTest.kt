@@ -760,6 +760,37 @@ class AgentWorkerTimelineStoreTest {
     }
 
     @Test
+    fun parseSharedAgentWorkerTimelineParsesEndedModelRefusedFields() {
+        val timelineBody =
+            """
+            {
+              "launchId": "worker-w6-refused",
+              "events": [
+                {"seq": 1, "kind": "ended", "data": {"reason": "turn_failed", "failureClass": "ModelRefusedError", "refusalCategory": "cyber", "handedBack": 0, "durationMs": 720000}, "occurredAt": "2026-12-30T10:00:00.000Z"},
+                {"seq": 2, "kind": "ended", "data": {"reason": "turn_failed", "failureClass": "ModelRefusedError", "refusalCategory": "future_category", "handedBack": 0, "durationMs": 60000}, "occurredAt": "2026-12-30T10:01:00.000Z"},
+                {"seq": 3, "kind": "ended", "data": {"reason": "exited", "failureClass": "ModelRefusedError", "refusalCategory": "bio", "handedBack": 0, "durationMs": 60000}, "occurredAt": "2026-12-30T10:02:00.000Z"}
+              ]
+            }
+            """.trimIndent()
+        val timeline = requireNotNull(parseSharedAgentWorkerTimeline(timelineBody))
+        assertEquals(3, timeline.events.size)
+
+        val cyber = assertIs<AgentWorkerTimelineEventData.Ended>(timeline.events[0].data)
+        assertEquals(AgentWorkerEndReason.TurnFailed, cyber.reason)
+        assertEquals("ModelRefusedError", cyber.failureClass)
+        assertEquals(build.raft.app.model.AgentFailedTurnRefusalCategory.Cyber, cyber.refusalCategory)
+
+        val unknownCat = assertIs<AgentWorkerTimelineEventData.Ended>(timeline.events[1].data)
+        assertEquals("ModelRefusedError", unknownCat.failureClass)
+        assertNull(unknownCat.refusalCategory, "unknown refusalCategory must normalize to null")
+
+        val nonTurnFailed = assertIs<AgentWorkerTimelineEventData.Ended>(timeline.events[2].data)
+        assertEquals(AgentWorkerEndReason.Exited, nonTurnFailed.reason)
+        assertNull(nonTurnFailed.failureClass, "failureClass applies only to turn_failed")
+        assertNull(nonTurnFailed.refusalCategory)
+    }
+
+    @Test
     fun timelineStoreCatchesUpSilentlyOnFreshnessRetriesAfterFailureAndDrainsWhenVisible() = runTest {
         val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
         var nowMs = 1_000L

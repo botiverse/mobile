@@ -68,6 +68,8 @@ import build.raft.app.data.fullObjectRefs
 import build.raft.app.data.postObjectRefs
 import build.raft.app.data.recentEndedAgentWorkers
 import build.raft.app.get
+import build.raft.app.model.AgentFailedTurnFailureClass
+import build.raft.app.model.AgentFailedTurnRefusalCategory
 import build.raft.app.model.MemberId
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.raftArgbHex
@@ -199,6 +201,8 @@ internal fun membersWorkerEndReasonText(
     parentHandle: String,
     stoppedBy: String? = null,
     waitingOn: String? = null,
+    failureClass: String? = null,
+    refusalCategory: AgentFailedTurnRefusalCategory? = null,
 ): String =
     when (reason) {
         AgentWorkerEndReason.Done -> stringResource(Res.string.member_activity_workers_reason_done)
@@ -226,9 +230,21 @@ internal fun membersWorkerEndReasonText(
             stringResource(Res.string.member_activity_workers_reason_start_failed)
         AgentWorkerEndReason.CouldNotFinish ->
             stringResource(Res.string.member_activity_workers_reason_could_not_finish)
-        AgentWorkerEndReason.Exited,
-        AgentWorkerEndReason.TurnFailed ->
+        AgentWorkerEndReason.Exited ->
             stringResource(Res.string.member_activity_workers_reason_error)
+        AgentWorkerEndReason.TurnFailed ->
+            if (failureClass == AgentFailedTurnFailureClass.ModelRefusedError.wireValue) {
+                when (refusalCategory) {
+                    AgentFailedTurnRefusalCategory.Cyber ->
+                        stringResource(Res.string.member_activity_workers_reason_model_refused_cyber)
+                    AgentFailedTurnRefusalCategory.Bio ->
+                        stringResource(Res.string.member_activity_workers_reason_model_refused_bio)
+                    null ->
+                        stringResource(Res.string.member_activity_workers_reason_model_refused)
+                }
+            } else {
+                stringResource(Res.string.member_activity_workers_reason_error)
+            }
         AgentWorkerEndReason.Other ->
             stringResource(Res.string.member_activity_workers_reason_other)
     }

@@ -397,10 +397,10 @@ private fun RowScope.SingleFailureChip(
                         .semantics { contentDescription = actionSemantics }
                         .padding(start = 8.dp, end = ThreadAgentStatusChipPaddingEnd)
                         .testTag(
-                            if (action == FailedTurnActionKind.Retry) {
-                                "failed-turn-retry-${row.agentId}"
-                            } else {
-                                "failed-turn-action-${action.name.lowercase()}-${row.agentId}"
+                            when (action) {
+                                FailedTurnActionKind.Retry -> "failed-turn-retry-${row.agentId}"
+                                FailedTurnActionKind.ViewLogs -> "failed-turn-view-logs-${row.agentId}"
+                                else -> "failed-turn-action-${action.name.lowercase()}-${row.agentId}"
                             },
                         ),
                 contentAlignment = Alignment.Center,

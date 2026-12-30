@@ -6357,6 +6357,9 @@
     <string name="member_activity_workers_reason_could_not_finish">没能完成</string>
     <string name="member_activity_workers_reason_other">已结束</string>
     <string name="member_activity_workers_reason_error">出错了</string>
+    <string name="member_activity_workers_reason_model_refused">被安全检查终止</string>
+    <string name="member_activity_workers_reason_model_refused_cyber">被网络安全检查终止</string>
+    <string name="member_activity_workers_reason_model_refused_bio">被生物安全检查终止</string>
     <string name="member_activity_workers_state_working">工作中</string>
     <string name="member_activity_workers_state_finished">已完成</string>
     <string name="member_activity_workers_state_stopped">已停止</string>
@@ -7977,6 +7980,9 @@
     <string name="thread_failed_turn_reason_model_config">它的模型现在用不了</string>
     <string name="thread_failed_turn_reason_input_too_large">对话太长，超出了它的模型能处理的长度</string>
     <string name="thread_failed_turn_reason_message_too_large">消息太大，超出了它的模型能处理的长度</string>
+    <string name="thread_failed_turn_reason_model_refused">被模型的安全检查终止</string>
+    <string name="thread_failed_turn_reason_model_refused_cyber">被网络安全检查终止</string>
+    <string name="thread_failed_turn_reason_model_refused_bio">被生物安全检查终止</string>
     <string name="thread_failed_turn_reason_runtime">出了点问题</string>
     <string name="thread_failed_turn_duration_days">{count} 天</string>
     <string name="thread_failed_turn_duration_hours">{count} 小时</string>

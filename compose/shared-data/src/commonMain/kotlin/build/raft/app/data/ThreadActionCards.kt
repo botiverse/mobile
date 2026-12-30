@@ -754,6 +754,10 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val stoppedByPresent: Boolean = stoppedBy != null,
     val waitingOn: JsonElement? = null,
     val waitingOnPresent: Boolean = waitingOn != null,
+    val failureClass: JsonElement? = null,
+    val failureClassPresent: Boolean = failureClass != null,
+    val refusalCategory: JsonElement? = null,
+    val refusalCategoryPresent: Boolean = refusalCategory != null,
     val durationMs: JsonElement? = null,
     val note: JsonElement? = null,
     val notePresent: Boolean = note != null,
@@ -974,6 +978,8 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                 reason?.let { put("reason", it) }
                 if (stoppedByPresent) put("stoppedBy", stoppedBy ?: JsonNull)
                 if (waitingOnPresent) put("waitingOn", waitingOn ?: JsonNull)
+                if (failureClassPresent) put("failureClass", failureClass ?: JsonNull)
+                if (refusalCategoryPresent) put("refusalCategory", refusalCategory ?: JsonNull)
                 durationMs?.let { put("durationMs", it) }
                 if (notePresent) put("note", note ?: JsonNull)
                 if (noteTruncatedPresent) put("noteTruncated", noteTruncated ?: JsonNull)
@@ -1079,7 +1085,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "reason", "answers", "changed", "foldKey", "status", "backlogReason",
                         "afterTaskNumber", "afterTitle", "canStart",
                         "subject", "oldName", "newName", "channelName", "tasks",
-                        "event", "worker", "parent", "stoppedBy", "waitingOn",
+                        "event", "worker", "parent", "stoppedBy", "waitingOn", "failureClass", "refusalCategory",
                         "durationMs", "note", "noteTruncated", "handedBack", "heldMs",
                         "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
                         "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs", "lines",
@@ -1141,6 +1147,8 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
             "channelName" to "channelNamePresent",
             "stoppedBy" to "stoppedByPresent",
             "waitingOn" to "waitingOnPresent",
+            "failureClass" to "failureClassPresent",
+            "refusalCategory" to "refusalCategoryPresent",
             "note" to "notePresent",
             "noteTruncated" to "noteTruncatedPresent",
             "heldMs" to "heldMsPresent",

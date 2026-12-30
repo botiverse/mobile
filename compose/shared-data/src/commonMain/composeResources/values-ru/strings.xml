@@ -6136,6 +6136,9 @@
     <string name="member_activity_workers_reason_could_not_finish">не удалось завершить</string>
     <string name="member_activity_workers_reason_other">завершился</string>
     <string name="member_activity_workers_reason_error">произошла ошибка</string>
+    <string name="member_activity_workers_reason_model_refused">остановлено проверкой безопасности</string>
+    <string name="member_activity_workers_reason_model_refused_cyber">остановлено проверкой кибербезопасности</string>
+    <string name="member_activity_workers_reason_model_refused_bio">остановлено проверкой биобезопасности</string>
     <string name="member_activity_workers_state_working">В работе</string>
     <string name="member_activity_workers_state_finished">Завершено</string>
     <string name="member_activity_workers_state_stopped">Остановлено</string>
@@ -7976,6 +7979,9 @@
     <string name="thread_failed_turn_reason_model_config">модель недоступна</string>
     <string name="thread_failed_turn_reason_input_too_large">диалог слишком длинный для этой модели</string>
     <string name="thread_failed_turn_reason_message_too_large">сообщение слишком большое для этой модели</string>
+    <string name="thread_failed_turn_reason_model_refused">заблокировано проверкой безопасности модели</string>
+    <string name="thread_failed_turn_reason_model_refused_cyber">заблокировано проверкой кибербезопасности</string>
+    <string name="thread_failed_turn_reason_model_refused_bio">заблокировано проверкой биобезопасности</string>
     <string name="thread_failed_turn_reason_runtime">что-то пошло не так</string>
     <string name="thread_failed_turn_duration_days">{count} дн.</string>
     <string name="thread_failed_turn_duration_hours">{count} ч</string>

@@ -689,6 +689,45 @@ class ThreadSystemNoticeUiTest {
             onNodeWithText(f.UNKNOWN_VERSION_CONTENT, useUnmergedTree = true).assertExists()
             onNodeWithText(f.EXPLICIT_NULL_HELD_MS_CONTENT, useUnmergedTree = true).assertExists()
         }
+
+    @Test
+    fun workerEndedModelRefusedRendersLocalizedReasonsInEnglishAndChinese() =
+        runRobolectricComposeUiTest {
+            val f = WorkerEndedNoticeFixtures
+            workerEndedRows(f.modelRefusedGeneral, f.modelRefusedCyber, f.modelRefusedBio)
+            onNodeWithText(
+                "Worker w6 of @Reef stopped (blocked by a safety check) after 12m: no note",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText(
+                "Worker w6 of @Reef stopped (blocked by a cybersecurity safety check) after 12m: no note",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText(
+                "Worker w6 of @Reef stopped (blocked by a biosecurity safety check) after 12m: no note",
+                useUnmergedTree = true,
+            ).assertExists()
+        }
+
+    @Test
+    fun workerEndedModelRefusedRendersLocalizedReasonsInSimplifiedChinese() =
+        runRobolectricComposeUiTest {
+            val f = WorkerEndedNoticeFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            workerEndedRows(f.modelRefusedGeneral, f.modelRefusedCyber, f.modelRefusedBio)
+            onNodeWithText(
+                "@Reef 的 Worker w6 在运行 12 分钟后停止（被安全检查终止）：没有说明",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText(
+                "@Reef 的 Worker w6 在运行 12 分钟后停止（被网络安全检查终止）：没有说明",
+                useUnmergedTree = true,
+            ).assertExists()
+            onNodeWithText(
+                "@Reef 的 Worker w6 在运行 12 分钟后停止（被生物安全检查终止）：没有说明",
+                useUnmergedTree = true,
+            ).assertExists()
+        }
 }
 
 /** The rows [ThreadSystemNoticeUiTest] and its screenshots draw, in the copy of botiverse/slock `systemNoticeMessages.ts`. */
@@ -1206,5 +1245,29 @@ internal object WorkerEndedNoticeFixtures {
             "2026-11-10T15:12:00.000Z",
             EXPLICIT_NULL_HELD_MS_CONTENT,
             """{"kind":"worker-ended","version":1,"event":"undelegated","worker":"w98","parent":$REEF,"heldMs":null}""",
+        )
+
+    val modelRefusedGeneral =
+        row(
+            "we-refused-gen",
+            "2026-12-30T10:00:00.000Z",
+            "Worker w6 of @Reef stopped (blocked by a safety check) after 12m: no note",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":$REEF,"reason":"turn_failed","failureClass":"ModelRefusedError","durationMs":720000,"handedBack":0}""",
+        )
+
+    val modelRefusedCyber =
+        row(
+            "we-refused-cyber",
+            "2026-12-30T10:01:00.000Z",
+            "Worker w6 of @Reef stopped (blocked by a cybersecurity safety check) after 12m: no note",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":$REEF,"reason":"turn_failed","failureClass":"ModelRefusedError","refusalCategory":"cyber","durationMs":720000,"handedBack":0}""",
+        )
+
+    val modelRefusedBio =
+        row(
+            "we-refused-bio",
+            "2026-12-30T10:02:00.000Z",
+            "Worker w6 of @Reef stopped (blocked by a biosecurity safety check) after 12m: no note",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w6","parent":$REEF,"reason":"turn_failed","failureClass":"ModelRefusedError","refusalCategory":"bio","durationMs":720000,"handedBack":0}""",
         )
 }

@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.model.AgentFailedTurnAuthKind
 import build.raft.app.model.AgentFailedTurnFailureClass
 import build.raft.app.model.AgentFailedTurnNotice
+import build.raft.app.model.AgentFailedTurnRefusalCategory
 import build.raft.app.model.formatRaftLocalClock
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlin.math.ceil
@@ -19,6 +20,7 @@ enum class FailedTurnActionKind {
     ChangeModel,
     OpenSettings,
     ResetSession,
+    ViewLogs,
 }
 
 /** Localized string templates for all failed-turn notices, actions, hints, and toasts. */
@@ -50,6 +52,9 @@ data class AgentFailedTurnStrings(
     val reasonModelConfig: String,
     val reasonInputTooLarge: String,
     val reasonMessageTooLarge: String,
+    val reasonModelRefused: String = "blocked by the model's safety check",
+    val reasonModelRefusedCyber: String = "blocked by a cybersecurity safety check",
+    val reasonModelRefusedBio: String = "blocked by a biosecurity safety check",
     val reasonRuntime: String,
     val durationDays: String,
     val durationHours: String,
@@ -242,8 +247,18 @@ private fun formatReason(
             FormattedReason(reason = strings.reasonInputTooLarge)
         AgentFailedTurnFailureClass.MessageTooLargeError ->
             FormattedReason(reason = strings.reasonMessageTooLarge)
+        AgentFailedTurnFailureClass.ModelRefusedError ->
+            FormattedReason(
+                reason =
+                    when (notice.refusalCategory) {
+                        AgentFailedTurnRefusalCategory.Cyber -> strings.reasonModelRefusedCyber
+                        AgentFailedTurnRefusalCategory.Bio -> strings.reasonModelRefusedBio
+                        null -> strings.reasonModelRefused
+                    },
+            )
         AgentFailedTurnFailureClass.RuntimeError,
-        AgentFailedTurnFailureClass.ManagerActionRequired ->
+        AgentFailedTurnFailureClass.ManagerActionRequired,
+        AgentFailedTurnFailureClass.Unknown ->
             FormattedReason(reason = strings.reasonRuntime)
     }
 }
@@ -303,7 +318,7 @@ fun formatFailedTurnNotice(
             mapOf("agent" to agentName, "reason" to reason),
         )
 
-    if (notice.canRetry) {
+    if (notice.canRetry && notice.failureClass != AgentFailedTurnFailureClass.ModelRefusedError) {
         return FormattedFailedTurnNotice(
             sentence = sentence,
             othersHint = null,
@@ -374,6 +389,15 @@ fun formatFailedTurnNotice(
                     othersHint = null,
                     action = FailedTurnActionKind.ResetSession,
                     actionLabel = strings.actionResetSession,
+                    retryAriaLabel = null,
+                    showViewLogs = false,
+                )
+            AgentFailedTurnFailureClass.ModelRefusedError ->
+                FormattedFailedTurnNotice(
+                    sentence = sentence,
+                    othersHint = null,
+                    action = FailedTurnActionKind.ViewLogs,
+                    actionLabel = strings.actionViewLogs,
                     retryAriaLabel = null,
                     showViewLogs = false,
                 )

@@ -1561,8 +1561,11 @@ enum class AgentFailedTurnFailureClass(val wireValue: String) {
     ModelConfigError("ModelConfigError"),
     InputTooLargeError("InputTooLargeError"),
     MessageTooLargeError("MessageTooLargeError"),
+    ModelRefusedError("ModelRefusedError"),
     RuntimeError("RuntimeError"),
-    ManagerActionRequired("manager_action_required");
+    ManagerActionRequired("manager_action_required"),
+    /** Forward-compatible fallback when a newer server sends an unrecognized failure class. */
+    Unknown("unknown");
 
     val isImmediatelyRetryable: Boolean
         get() =
@@ -1575,6 +1578,21 @@ enum class AgentFailedTurnFailureClass(val wireValue: String) {
 
     companion object {
         fun fromWireOrNull(raw: String?): AgentFailedTurnFailureClass? =
+            entries.firstOrNull { it != Unknown && it.wireValue == raw }
+    }
+}
+
+/**
+ * Closed safety-policy refusal categories accepted on `ModelRefusedError` turns
+ * (botiverse/slock #20313 `FailedTurnRefusalCategory`). Unrecognized wire strings normalize to null.
+ */
+@Serializable
+enum class AgentFailedTurnRefusalCategory(val wireValue: String) {
+    Cyber("cyber"),
+    Bio("bio");
+
+    companion object {
+        fun fromWireOrNull(raw: String?): AgentFailedTurnRefusalCategory? =
             entries.firstOrNull { it.wireValue == raw }
     }
 }
@@ -1606,6 +1624,7 @@ data class AgentFailedTurnNotice(
     val channelId: ChannelId,
     val parentMessageId: MessageId? = null,
     val failureClass: AgentFailedTurnFailureClass,
+    val refusalCategory: AgentFailedTurnRefusalCategory? = null,
     val resetsAt: String? = null,
     val partialOutput: Boolean,
     val canRetry: Boolean,

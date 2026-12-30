@@ -400,6 +400,8 @@ internal fun workerEndedNoticeLine(notice: WorkerEndedNotice): String {
                                 reason = notice.reason.toAgentWorkerEndReason(),
                                 parentHandle = parent,
                                 stoppedBy = notice.stoppedBy,
+                                failureClass = notice.failureClass,
+                                refusalCategory = notice.refusalCategory,
                             )
                         stringResource(Res.string.worker_ended_notice_stopped, who, reasonText, span, note)
                     }

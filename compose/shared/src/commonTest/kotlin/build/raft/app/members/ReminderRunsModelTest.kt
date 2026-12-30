@@ -403,6 +403,77 @@ class ReminderRunsModelTest {
     }
 
     @Test
+    fun agentTurnRefusedSubjectParsesRoundTripsAndValidatesUuidFields() {
+        val agentId = "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+        val turnId = "11111111-2222-4333-8444-555555555555"
+        val raw =
+            """
+            {
+              "kind": "system-notice",
+              "version": 1,
+              "lines": [
+                {
+                  "key": "systemNotice.agent.turnRefused.cyber",
+                  "text": { "en": "Ada couldn't reply: blocked by a cybersecurity safety check." }
+                }
+              ],
+              "subject": {
+                "kind": "agent_turn_refused",
+                "agentId": "$agentId",
+                "turnId": "$turnId",
+                "refusalCategory": "cyber",
+                "partialOutput": true
+              }
+            }
+            """.trimIndent()
+        val wire = Json { ignoreUnknownKeys = true }.decodeFromString(WireActionCardMetadata.serializer(), raw)
+        val expected =
+            SystemNoticeSubject.AgentTurnRefused(
+                agentId = agentId,
+                turnId = turnId,
+                refusalCategory = build.raft.app.model.AgentFailedTurnRefusalCategory.Cyber,
+                partialOutput = true,
+            )
+        assertEquals(expected, wire.systemNotice()?.subject)
+        val projected = wire.toMessageItemMetadata()
+        assertEquals(expected, systemNoticeOf(projected)?.subject)
+        assertEquals(expected, systemNoticeSubjectOf(projected))
+
+        // Unknown refusalCategory string degrades to null without dropping the subject.
+        val unknownCat =
+            Json.parseToJsonElement(
+                """{"kind":"system-notice","subject":{"kind":"agent_turn_refused","agentId":"$agentId","turnId":"$turnId","refusalCategory":"future_cat","partialOutput":false}}"""
+            )
+        assertEquals(
+            SystemNoticeSubject.AgentTurnRefused(agentId = agentId, turnId = turnId, refusalCategory = null, partialOutput = false),
+            readSystemNoticeSubject(unknownCat),
+        )
+
+        // Non-UUID ids, non-boolean partialOutput, or non-string refusalCategory are rejected.
+        assertNull(
+            readSystemNoticeSubject(
+                Json.parseToJsonElement(
+                    """{"kind":"system-notice","subject":{"kind":"agent_turn_refused","agentId":"not-a-uuid","turnId":"$turnId","partialOutput":false}}"""
+                )
+            )
+        )
+        assertNull(
+            readSystemNoticeSubject(
+                Json.parseToJsonElement(
+                    """{"kind":"system-notice","subject":{"kind":"agent_turn_refused","agentId":"$agentId","turnId":"$turnId","partialOutput":"false"}}"""
+                )
+            )
+        )
+        assertNull(
+            readSystemNoticeSubject(
+                Json.parseToJsonElement(
+                    """{"kind":"system-notice","subject":{"kind":"agent_turn_refused","agentId":"$agentId","turnId":"$turnId","refusalCategory":123,"partialOutput":false}}"""
+                )
+            )
+        )
+    }
+
+    @Test
     fun realtimeEventMapperExtractsOwnerAgentIdOnAllReminderEvents() {
         val mapper = RealtimeEventMapper()
 

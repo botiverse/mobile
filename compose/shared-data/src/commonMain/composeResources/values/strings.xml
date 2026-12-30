@@ -6358,6 +6358,9 @@
     <string name="member_activity_workers_reason_could_not_finish">it couldn't finish</string>
     <string name="member_activity_workers_reason_other">it ended</string>
     <string name="member_activity_workers_reason_error">it hit an error</string>
+    <string name="member_activity_workers_reason_model_refused">blocked by a safety check</string>
+    <string name="member_activity_workers_reason_model_refused_cyber">blocked by a cybersecurity safety check</string>
+    <string name="member_activity_workers_reason_model_refused_bio">blocked by a biosecurity safety check</string>
     <string name="member_activity_workers_state_working">Working</string>
     <string name="member_activity_workers_state_finished">Completed</string>
     <string name="member_activity_workers_state_stopped">Stopped</string>
@@ -7978,6 +7981,9 @@
     <string name="thread_failed_turn_reason_model_config">its model isn't available</string>
     <string name="thread_failed_turn_reason_input_too_large">the conversation is too long for its model</string>
     <string name="thread_failed_turn_reason_message_too_large">the message is too large for its model</string>
+    <string name="thread_failed_turn_reason_model_refused">blocked by the model's safety check</string>
+    <string name="thread_failed_turn_reason_model_refused_cyber">blocked by a cybersecurity safety check</string>
+    <string name="thread_failed_turn_reason_model_refused_bio">blocked by a biosecurity safety check</string>
     <string name="thread_failed_turn_reason_runtime">something went wrong</string>
     <string name="thread_failed_turn_duration_days">{count}d</string>
     <string name="thread_failed_turn_duration_hours">{count}h</string>
