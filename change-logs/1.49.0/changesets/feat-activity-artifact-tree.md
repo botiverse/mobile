@@ -4,6 +4,7 @@ area: activity
 platforms: [android, ios, desktop]
 rollout: flag
 flag: activity_artifact_tree_v0
+pull_request: 7288
 ---
 
 ## zh-CN
