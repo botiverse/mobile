@@ -193,4 +193,38 @@ class RaftMainThreadStallWatchdogTest {
         )
         assertEquals("empty", formatMainThreadStack(emptyArray()))
     }
+
+    @Test
+    fun ongoingStallDuringCooldownDoesNotInflateSuppressedCountOnEveryTick() {
+        val detector = RaftMainThreadStallDetector()
+        val sample = RaftMainThreadStackSample("RUNNABLE", "raft.Chat.bind:77")
+
+        // Emit an initial stall at t=1_750 ms (starts 5_000 ms cooldown until 6_750 ms).
+        detector.onPingPosted(1_000L)
+        assertNotNull(
+            detector.onTick(1_750L, pingAcked = true, ackedAtMs = 1_600L, pageName = "Chat", debuggerAttached = false) { sample }
+        )
+
+        // Start a second long stall at t=2_000 ms while inside cooldown; stays stuck past 2_000 ms
+        // for four consecutive 250 ms ticks (4_000, 4_250, 4_500, 4_750) before recovering at 4_900.
+        detector.onPingPosted(2_000L)
+        assertTrue(detector.needsStackSample(2_500L, pingAcked = false, debuggerAttached = false))
+        detector.attachStackSample(sample, 2_500L)
+        assertFalse(detector.needsStackSample(2_750L, pingAcked = false, debuggerAttached = false))
+
+        for (tickMs in listOf(4_000L, 4_250L, 4_500L, 4_750L)) {
+            assertNull(
+                detector.onTick(tickMs, pingAcked = false, ackedAtMs = 0L, pageName = "Chat", debuggerAttached = false) { sample }
+            )
+        }
+        // Recovers at 4_900 ms (still inside cooldown) -> counted exactly ONCE (not 5x).
+        assertNull(
+            detector.onTick(5_000L, pingAcked = true, ackedAtMs = 4_900L, pageName = "Chat", debuggerAttached = false) { sample }
+        )
+        val flush = detector.onPaused(nowMs = 5_100L, pageName = "Chat", pingAcked = true, ackedAtMs = 5_100L)
+        assertNotNull(flush)
+        assertEquals("suppressed_flush", flush!!.state)
+        assertEquals(1, flush.suppressedCount)
+        assertEquals(2_900L, flush.suppressedMaxMs)
+    }
 }

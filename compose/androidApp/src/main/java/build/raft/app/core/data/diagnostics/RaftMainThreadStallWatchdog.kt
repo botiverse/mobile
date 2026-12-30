@@ -63,6 +63,17 @@ internal class RaftMainThreadStallDetector(
 
     fun hasPendingPing(): Boolean = pingPending
 
+    fun needsStackSample(nowMs: Long, pingAcked: Boolean, debuggerAttached: Boolean): Boolean {
+        if (debuggerAttached || !pingPending || pingAcked || activeStallSample != null) return false
+        return (nowMs - pingPostedAtMs) >= stallThresholdMs
+    }
+
+    fun attachStackSample(sample: RaftMainThreadStackSample?, nowMs: Long) {
+        if (!pingPending || activeStallSample != null) return
+        activeStallSample = sample
+        activeStallSampledAtMs = (nowMs - pingPostedAtMs).coerceAtLeast(0L)
+    }
+
     fun onPingPosted(nowMs: Long) {
         pingPending = true
         pingPostedAtMs = nowMs
@@ -108,6 +119,13 @@ internal class RaftMainThreadStallDetector(
             activeStallSampledAtMs = elapsedMs
         }
         if (!activeStallOngoingEmitted && elapsedMs >= ongoingEmitThresholdMs) {
+            if (isWithinCooldown(nowMs)) {
+                // Do not increment suppressedCount on every 250 ms tick while a single ongoing stall
+                // stays inside cooldown; recovery (`resolved`) or pause (`paused_while_stalled`)
+                // accounts for the stall once accurately, and if cooldown expires while still stuck
+                // we will still emit `ongoing`.
+                return null
+            }
             val report =
                 emitOrSuppress(
                     nowMs = nowMs,
@@ -193,6 +211,9 @@ internal class RaftMainThreadStallDetector(
         return null
     }
 
+    private fun isWithinCooldown(nowMs: Long): Boolean =
+        lastEmitAtMs != Long.MIN_VALUE && (nowMs - lastEmitAtMs) < minEmitIntervalMs
+
     private fun emitOrSuppress(
         nowMs: Long,
         forceEmit: Boolean,
@@ -202,9 +223,7 @@ internal class RaftMainThreadStallDetector(
         sampledAtMs: Long?,
         sample: RaftMainThreadStackSample?,
     ): RaftMainThreadStallReport? {
-        val withinCooldown =
-            lastEmitAtMs != Long.MIN_VALUE && (nowMs - lastEmitAtMs) < minEmitIntervalMs
-        if (!forceEmit && withinCooldown) {
+        if (!forceEmit && isWithinCooldown(nowMs)) {
             suppressedCount += 1
             if (durationMs > suppressedMaxMs) suppressedMaxMs = durationMs
             return null
@@ -376,6 +395,8 @@ object RaftMainThreadStallWatchdog {
     private fun runLoop() {
         while (true) {
             var reportToEmit: RaftMainThreadStallReport? = null
+            var sampleSeqToCapture: Long? = null
+            var sampleRequestedAtMs = 0L
             synchronized(lock) {
                 while (!active) {
                     try {
@@ -397,22 +418,59 @@ object RaftMainThreadStallWatchdog {
                         }
                     }
                 } else {
-                    val isAcked = ackedSequence.get() >= pingSequence.get()
-                    reportToEmit =
-                        detector.onTick(
-                            nowMs = nowMs,
-                            pingAcked = isAcked,
-                            ackedAtMs = ackedAtMillis.get(),
-                            pageName = activePageName,
-                            debuggerAttached = debuggerAttached,
-                            captureSample = ::captureMainThreadSample,
-                        )
-                    if (isAcked && !debuggerAttached && active) {
-                        val nextSeq = pingSequence.incrementAndGet()
-                        ackedSequence.set(nextSeq - 1L)
-                        detector.onPingPosted(nowMs)
-                        if (!mainHandler.post(pingRunnable)) {
-                            detector.onPaused(nowMs, activePageName, debuggerAttached = true)
+                    val currentSeq = pingSequence.get()
+                    val isAcked = ackedSequence.get() >= currentSeq
+                    if (detector.needsStackSample(nowMs, pingAcked = isAcked, debuggerAttached = debuggerAttached)) {
+                        sampleSeqToCapture = currentSeq
+                        sampleRequestedAtMs = nowMs
+                    } else {
+                        reportToEmit =
+                            detector.onTick(
+                                nowMs = nowMs,
+                                pingAcked = isAcked,
+                                ackedAtMs = ackedAtMillis.get(),
+                                pageName = activePageName,
+                                debuggerAttached = debuggerAttached,
+                                captureSample = { null },
+                            )
+                        if (isAcked && !debuggerAttached && active) {
+                            val nextSeq = pingSequence.incrementAndGet()
+                            ackedSequence.set(nextSeq - 1L)
+                            detector.onPingPosted(nowMs)
+                            if (!mainHandler.post(pingRunnable)) {
+                                detector.onPaused(nowMs, activePageName, debuggerAttached = true)
+                            }
+                        }
+                    }
+                }
+            }
+            if (sampleSeqToCapture != null) {
+                // Capture main-thread stack trace outside `lock` so main-thread lifecycle hooks
+                // (`onActivityResumed`/`onActivityPaused`/`onAppHidden`) never block on ART stack
+                // sampling (#wg-mobile-feedback:#401).
+                val captured = captureMainThreadSample()
+                synchronized(lock) {
+                    if (active && pingSequence.get() == sampleSeqToCapture && detector.hasPendingPing()) {
+                        detector.attachStackSample(captured, sampleRequestedAtMs)
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val isAcked = ackedSequence.get() >= sampleSeqToCapture
+                        val debuggerAttached = isDebuggerAttached()
+                        reportToEmit =
+                            detector.onTick(
+                                nowMs = nowMs,
+                                pingAcked = isAcked,
+                                ackedAtMs = ackedAtMillis.get(),
+                                pageName = activePageName,
+                                debuggerAttached = debuggerAttached,
+                                captureSample = { captured },
+                            )
+                        if (isAcked && !debuggerAttached && active) {
+                            val nextSeq = pingSequence.incrementAndGet()
+                            ackedSequence.set(nextSeq - 1L)
+                            detector.onPingPosted(nowMs)
+                            if (!mainHandler.post(pingRunnable)) {
+                                detector.onPaused(nowMs, activePageName, debuggerAttached = true)
+                            }
                         }
                     }
                 }

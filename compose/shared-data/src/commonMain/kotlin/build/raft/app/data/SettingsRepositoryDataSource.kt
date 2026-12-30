@@ -2383,23 +2383,33 @@ class RealSettingsRepository(
     private suspend fun settingsUpdateServerSidebarOrder(
         serverId: String,
         request: SettingsServerSidebarOrderUpdateRequest
-    ): DataResult<SettingsServerSidebarOrderSnapshot> =
-        executeTypedSettings(
-            source = "settings_server_sidebar_order_update",
-            contractCode = "settings_server_sidebar_order_contract_mismatch",
-            block = {
-                networkClient.updateSettingsServerSidebarOrder(
-                    DataRequestPriority.Foreground,
-                    serverId,
-                    buildSharedSettingsServerSidebarOrderUpdateBody(request)
-                )
-            },
-            errorTextDecoder = HomeNetworkResponse::settingsServerActionRouteErrorTextOrNull,
-            mapper = { bodyText ->
-                parseSharedSettingsSidebarOrder(bodyText)
-                    ?: settingsContractMismatch("settings_server_sidebar_order_contract_mismatch")
+    ): DataResult<SettingsServerSidebarOrderSnapshot> {
+        synchronized(sidebarOrderFetchLock) {
+            sidebarOrderFetchInFlight.remove(serverId)
+        }
+        return try {
+            executeTypedSettings(
+                source = "settings_server_sidebar_order_update",
+                contractCode = "settings_server_sidebar_order_contract_mismatch",
+                block = {
+                    networkClient.updateSettingsServerSidebarOrder(
+                        DataRequestPriority.Foreground,
+                        serverId,
+                        buildSharedSettingsServerSidebarOrderUpdateBody(request)
+                    )
+                },
+                errorTextDecoder = HomeNetworkResponse::settingsServerActionRouteErrorTextOrNull,
+                mapper = { bodyText ->
+                    parseSharedSettingsSidebarOrder(bodyText)
+                        ?: settingsContractMismatch("settings_server_sidebar_order_contract_mismatch")
+                }
+            )
+        } finally {
+            synchronized(sidebarOrderFetchLock) {
+                sidebarOrderFetchInFlight.remove(serverId)
             }
-        )
+        }
+    }
 
     private suspend fun fetchServerOrder(): DataResult<SettingsServerOrderSnapshot> =
         executeTypedSettings(

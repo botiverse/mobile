@@ -2273,6 +2273,46 @@ class SettingsRepositoryDataSourceTest {
         assertEquals(1, getCalls)
     }
 
+    @Test
+    fun sidebarOrderPatchEvictsPrePatchInFlightGetSoPostPatchReadFetchesFresh() = runBlocking {
+        val prePatchGetStarted = CompletableDeferred<Unit>()
+        val releasePrePatchGet = CompletableDeferred<Unit>()
+        var getCalls = 0
+        val network =
+            FakeSettingsNetworkClient(
+                onSidebarOrderGet = {
+                    val call = ++getCalls
+                    if (call == 1) {
+                        prePatchGetStarted.complete(Unit)
+                        releasePrePatchGet.await()
+                    }
+                }
+            )
+        val repository =
+            RealSettingsRepository(
+                sessionStore = sampleStore(),
+                networkClient = network,
+            )
+
+        val prePatchGet = async(start = CoroutineStart.UNDISPATCHED) { repository.getServerSidebarOrder(ServerId("server-1")) }
+        prePatchGetStarted.await()
+
+        // PATCH completes while the pre-PATCH GET is still in flight; it must evict the stale GET
+        // entry so a subsequent GET issues a fresh request instead of joining the pre-PATCH read.
+        assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(
+            repository.updateServerSidebarOrder(
+                SettingsServerSidebarOrderUpdateRequest(channelSortMode = "alpha")
+            )
+        )
+        assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(
+            repository.getServerSidebarOrder(ServerId("server-1"))
+        )
+        assertEquals(2, getCalls)
+
+        releasePrePatchGet.complete(Unit)
+        assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(prePatchGet.await())
+    }
+
     private fun sampleStore(session: StoredAuthSession = sampleSession()): RaftAuthSessionStore =
         InMemoryRaftAuthSessionStore(session)
 

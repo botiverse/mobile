@@ -7933,6 +7933,7 @@ internal class RaftBridgeModule(
                         },
                         authStore = authStore
                 ) { before, after ->
+                    handsUpdateStatusCoalescer.invalidate()
                     RaftShareSuggestionsHostProvider.clear("api_environment_changed")
                     AndroidAppScopeRealtimeOwner.disconnectForSessionEnd("api_environment_changed")
                     RaftAppLog.record(
