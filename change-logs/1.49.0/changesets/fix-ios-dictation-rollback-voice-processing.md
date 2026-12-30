@@ -3,6 +3,7 @@ type: fixed
 area: voice
 platforms: [ios]
 rollout: full
+pull_request: 7294
 ---
 
 ## zh-CN
