@@ -964,6 +964,36 @@ internal fun homeSearchCandidateState(
     }
 }
 
+/**
+ * Whether Search needs to cold-start its own fallback [SharedHomeViewModel] load
+ * (#wg-mobile-feedback:#401). When the app shell's live [SharedHomeStore] already covers
+ * [searchScopeServerId] (loaded for that server, or currently loading it), [homeSearchCandidateState]
+ * serves the live store directly so starting `SlockHomeSecondaryHome` would redundantly re-fetch
+ * `/channels`, `/unread_counts`, and `/dms`.
+ */
+internal fun homeSearchNeedsFallbackHomeLoad(
+    hasSharedHomeStore: Boolean,
+    liveHome: SharedHomeState,
+    ownHome: SharedHomeState,
+    searchScopeServerId: String?,
+): Boolean {
+    val scope = searchScopeServerId?.trim()?.takeIf { it.isNotBlank() }
+    val ownContent = ownHome.content as? SharedHomeContentState.Content
+    val ownMatchesScope =
+        ownContent != null && (scope == null || ownContent.snapshot.server.id.value == scope)
+    if (ownMatchesScope) return false
+    if (!hasSharedHomeStore) return true
+    return when (val liveContent = liveHome.content) {
+        is SharedHomeContentState.Content -> {
+            val liveMatchesScope = scope == null || liveContent.snapshot.server.id.value == scope
+            !liveMatchesScope
+        }
+        is SharedHomeContentState.Loading -> false
+        is SharedHomeContentState.Empty,
+        is SharedHomeContentState.Error -> true
+    }
+}
+
 @Composable
 private fun HomeSearchRouterContent(
     environment: HomeSecondaryRouteEnvironment,
@@ -1014,9 +1044,6 @@ private fun HomeSearchRouterContent(
                     ?: (homeState.content as? SharedHomeContentState.Content)?.snapshot?.sidebarOrder
             sidebarOrder?.typedPinnedOrLegacy().orEmpty()
         }
-    LaunchedEffect(homeViewModel) {
-        homeViewModel.dispatch(SharedHomeIntent.Start)
-    }
     val searchSavedViewModel = rememberHomeSearchSavedViewModel(environment, key = "home-secondary-search")
     val searchSavedState by searchSavedViewModel.state.collectAsState()
     val normalizedInitialChannelId =
@@ -1044,18 +1071,27 @@ private fun HomeSearchRouterContent(
     }
     // The Search tab stays composed across a server switch, and this page's Home snapshot is its
     // own: candidate rows (channels, DMs, frequent rows) and opens must come from the server the
-    // search store is scoped to, never from the snapshot of the server the user left.
+    // search store is scoped to, never from the snapshot of the server the user left. Only start
+    // the fallback HomeViewModel when the shared live HomeStore cannot serve this scope
+    // (#wg-mobile-feedback:#401).
     val searchScopeServerId = searchSavedState.search.serverId
-    val loadedHomeServerId =
-        (homeState.content as? SharedHomeContentState.Content)?.snapshot?.server?.id?.value
-    LaunchedEffect(homeViewModel, searchScopeServerId, loadedHomeServerId) {
-        if (
-            searchScopeServerId != null &&
-                loadedHomeServerId != null &&
-                searchScopeServerId != loadedHomeServerId
-        ) {
-            homeViewModel.dispatch(SharedHomeIntent.Start)
+    val needsFallbackHomeLoad =
+        homeSearchNeedsFallbackHomeLoad(
+            hasSharedHomeStore = environment.sharedHomeStore != null,
+            liveHome = sharedHomeState,
+            ownHome = homeState,
+            searchScopeServerId = searchScopeServerId,
+        )
+    var fallbackDispatchedForScope by remember(homeViewModel) { mutableStateOf<String?>(null) }
+    LaunchedEffect(homeViewModel, needsFallbackHomeLoad, searchScopeServerId) {
+        if (!needsFallbackHomeLoad) {
+            fallbackDispatchedForScope = null
+            return@LaunchedEffect
         }
+        val scopeKey = searchScopeServerId?.trim()?.takeIf { it.isNotBlank() } ?: "__default__"
+        if (fallbackDispatchedForScope == scopeKey) return@LaunchedEffect
+        fallbackDispatchedForScope = scopeKey
+        homeViewModel.dispatch(SharedHomeIntent.Start)
     }
     val searchHomeState =
         remember(sharedHomeState, homeState, searchScopeServerId) {

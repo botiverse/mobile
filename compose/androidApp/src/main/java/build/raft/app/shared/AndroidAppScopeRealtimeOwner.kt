@@ -15,6 +15,7 @@ import build.raft.app.core.data.auth.AndroidAuthApiFactory
 import build.raft.app.core.data.auth.androidMMKVAuthKeyValueStore
 import build.raft.app.core.data.diagnostics.RaftAndroidLocalDiagnostics
 import build.raft.app.core.data.diagnostics.RaftAppLog
+import build.raft.app.core.data.diagnostics.RaftMainThreadStallWatchdog
 import build.raft.app.core.data.diagnostics.RaftResumeFrameProbe
 import build.raft.app.core.data.network.AndroidNetworkPrewarmController
 import build.raft.app.data.realtime.SocketIoRealtimeClient
@@ -217,6 +218,7 @@ internal object AndroidAppScopeRealtimeOwner {
                 RaftProductEvents.onAppBackground()
                 RaftRatingPrompt.onAppBackground()
                 RaftResumeFrameProbe.onAppHidden()
+                RaftMainThreadStallWatchdog.onAppHidden()
                 RaftAndroidWebViewWarmup.onAppHidden()
                 onAppHidden(source = "process_activity_stopped")
                 installedApplicationContext?.let { context ->

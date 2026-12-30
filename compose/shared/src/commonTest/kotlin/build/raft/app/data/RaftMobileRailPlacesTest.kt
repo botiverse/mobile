@@ -2245,6 +2245,44 @@ class RaftMobileRailPlacesTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun reloadIfStaleAsyncSkipsBurstFreshnessReloadsWithinWindowAndReloadsOnceStale() =
+        runTest {
+            var now = 1_000L
+            val source = FakeMobilePlacesDataSource()
+            val snapshot =
+                RaftMobilePlacesSnapshot(
+                    mobilePlaces = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn),
+                    mobilePlacesVersion = 3,
+                )
+            source.nextReadResult = DataResult.Content(snapshot)
+            val store =
+                SharedMobileRailPlacesStore(
+                    dataSource = source,
+                    scope = backgroundScope,
+                    isServerEnabled = { true },
+                    nowMs = { now },
+                )
+
+            // Seeded from Home's sidebar-order snapshot -> freshness burst reloads skip within 5 s.
+            store.applySidebarOrderSnapshot("srv-1", snapshot)
+            assertFalse(store.reloadIfStaleAsync("srv-1"))
+            now += RaftSidebarOrderBurstCoalesceMs - 1L
+            assertFalse(store.reloadIfStaleAsync("srv-1"))
+            runCurrent()
+            assertEquals(0, source.readCalls.size)
+
+            // Once stale (>= 5 s), first freshness reload runs and subsequent burst within 5 s skips.
+            now += 1L
+            assertTrue(store.reloadIfStaleAsync("srv-1"))
+            runCurrent()
+            assertEquals(1, source.readCalls.size)
+            assertFalse(store.reloadIfStaleAsync("srv-1"))
+            runCurrent()
+            assertEquals(1, source.readCalls.size)
+        }
+
     private data class RecordedMobilePlacesSave(
         val serverId: String,
         val mobilePlaces: MobilePlacesPatchField<List<String>?>,

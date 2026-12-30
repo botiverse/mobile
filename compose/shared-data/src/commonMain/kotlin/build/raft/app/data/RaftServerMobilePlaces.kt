@@ -713,6 +713,28 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
         scope.launch { reload(serverId) }
     }
 
+    /**
+     * Triggers an async reload only when [serverId] has no in-flight reload and its last snapshot
+     * is older than [maxAgeMs] (#wg-mobile-feedback:#401). Used by automatic freshness signals so
+     * back-to-back Foreground / NetworkRestored / Reconnect / Home-seed events do not repeat
+     * `GET /servers/:id/sidebar-order` within seconds.
+     */
+    fun reloadIfStaleAsync(
+        serverId: String,
+        maxAgeMs: Long = RaftSidebarOrderBurstCoalesceMs,
+    ): Boolean {
+        if (!isServerEnabled(serverId)) return false
+        val shouldSkip =
+            synchronized(stateLock) {
+                if (serverId in reloadDeferredByServer) return@synchronized true
+                val entry = mutableState.value.byServer[serverId] ?: return@synchronized false
+                (nowMs() - entry.loadedAtMs) < maxAgeMs
+            }
+        if (shouldSkip) return false
+        reloadAsync(serverId)
+        return true
+    }
+
     /** Alias for [reload]: single-flight refresh of `GET /servers/:id/sidebar-order` for [serverId]. */
     suspend fun refresh(serverId: String) = reload(serverId)
 

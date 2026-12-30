@@ -16,6 +16,7 @@ import build.raft.app.data.RaftAppUpdatePermissionResumeRepository
 import build.raft.app.data.SharedSettingsUpdateTransactionState
 import java.lang.reflect.Modifier
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -1857,6 +1858,168 @@ class HandsDeltaUpdateGateTest {
         assertEquals("", none["updateTransactionTargetVersionLabel"])
         assertEquals("", none["latestVersionLabel"])
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun handsUpdateStatusCoalescerDeduplicatesConcurrentBurstAndCachesIdleResultsWithinTtl() =
+        runTest {
+            var now = 10_000L
+            val coalescer =
+                HandsUpdateStatusCoalescer(
+                    fetchScope = backgroundScope,
+                    ttlMs = HANDS_UPDATE_STATUS_CACHE_TTL_MS,
+                    nowMs = { now },
+                )
+            val key =
+                HandsUpdateStatusCacheKey(
+                    appSlug = HANDS_DELTA_PRODUCTION_APP_SLUG,
+                    channel = HANDS_DELTA_BETA_CHANNEL,
+                    arch = "arm64-v8a",
+                    languageTag = "zh-CN",
+                    deltaEnabled = true,
+                )
+            val gate = CompletableDeferred<Map<String, Any>>()
+            var fetchCalls = 0
+            val idlePayload =
+                mapOf<String, Any>(
+                    "status" to "ok",
+                    "updateTransactionState" to SharedSettingsUpdateTransactionState.Idle.wireValue,
+                    "updateCheckErrorCode" to "",
+                    "updateAvailable" to false,
+                )
+
+            val callers =
+                List(4) {
+                    async {
+                        coalescer.getOrFetch(key) {
+                            fetchCalls += 1
+                            gate.await()
+                        }
+                    }
+                }
+            testScheduler.runCurrent()
+            assertEquals(1, fetchCalls)
+            gate.complete(idlePayload)
+            callers.forEach { assertEquals(idlePayload, it.await()) }
+
+            // Sequential calls within 15 s reuse cached idle result without another check.
+            now += HANDS_UPDATE_STATUS_CACHE_TTL_MS - 1L
+            val cached = coalescer.getOrFetch(key) {
+                fetchCalls += 1
+                idlePayload
+            }
+            assertEquals(idlePayload, cached)
+            assertEquals(1, fetchCalls)
+
+            // After 15 s TTL expires, next call fetches again.
+            now += 1L
+            val refreshed = coalescer.getOrFetch(key) {
+                fetchCalls += 1
+                idlePayload
+            }
+            assertEquals(idlePayload, refreshed)
+            assertEquals(2, fetchCalls)
+
+            // Different channel key misses cache immediately.
+            val mainKey = key.copy(channel = HANDS_DELTA_MAIN_CHANNEL)
+            coalescer.getOrFetch(mainKey) {
+                fetchCalls += 1
+                idlePayload
+            }
+            assertEquals(3, fetchCalls)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun handsUpdateStatusCoalescerSkipsCacheForActiveTransactionsErrorsAndInvalidation() =
+        runTest {
+            var now = 20_000L
+            val coalescer =
+                HandsUpdateStatusCoalescer(
+                    fetchScope = backgroundScope,
+                    ttlMs = HANDS_UPDATE_STATUS_CACHE_TTL_MS,
+                    nowMs = { now },
+                )
+            val key =
+                HandsUpdateStatusCacheKey(
+                    appSlug = HANDS_DELTA_PRODUCTION_APP_SLUG,
+                    channel = HANDS_DELTA_BETA_CHANNEL,
+                    arch = "arm64-v8a",
+                    languageTag = "en-US",
+                    deltaEnabled = true,
+                )
+            var fetchCalls = 0
+            val downloadingPayload =
+                mapOf<String, Any>(
+                    "status" to "ok",
+                    "updateTransactionState" to SharedSettingsUpdateTransactionState.Downloading.wireValue,
+                    "updateCheckErrorCode" to "",
+                )
+            val errorPayload =
+                mapOf<String, Any>(
+                    "status" to "error",
+                    "code" to "settings_hands_update_check_failed",
+                )
+            assertFalse(handsUpdateStatusPayloadIsCacheable(downloadingPayload))
+            assertFalse(handsUpdateStatusPayloadIsCacheable(errorPayload))
+
+            // Active download is never cached across sequential calls.
+            coalescer.getOrFetch(key) { fetchCalls += 1; downloadingPayload }
+            coalescer.getOrFetch(key) { fetchCalls += 1; downloadingPayload }
+            assertEquals(2, fetchCalls)
+
+            // Invalidation fences out an in-flight check so it never populates stale cache.
+            val staleGate = CompletableDeferred<Map<String, Any>>()
+            val idlePayload =
+                mapOf<String, Any>(
+                    "status" to "ok",
+                    "updateTransactionState" to SharedSettingsUpdateTransactionState.Idle.wireValue,
+                    "updateCheckErrorCode" to "",
+                )
+            val firstCaller = async {
+                coalescer.getOrFetch(key) {
+                    fetchCalls += 1
+                    staleGate.await()
+                }
+            }
+            testScheduler.runCurrent()
+            assertEquals(3, fetchCalls)
+            coalescer.invalidate()
+            staleGate.complete(idlePayload)
+            assertEquals(idlePayload, firstCaller.await())
+
+            // Next call after invalidate must fetch fresh even though staleGate just completed.
+            coalescer.getOrFetch(key) { fetchCalls += 1; idlePayload }
+            assertEquals(4, fetchCalls)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun handsUpdateStatusCoalescerCancellingOneCallerDoesNotAbortSharedFetch() =
+        runTest {
+            val coalescer = HandsUpdateStatusCoalescer(fetchScope = backgroundScope, nowMs = { 1_000L })
+            val key =
+                HandsUpdateStatusCacheKey(
+                    appSlug = HANDS_DELTA_PRODUCTION_APP_SLUG,
+                    channel = HANDS_DELTA_BETA_CHANNEL,
+                    arch = "arm64-v8a",
+                    languageTag = "en-US",
+                    deltaEnabled = true,
+                )
+            val gate = CompletableDeferred<Map<String, Any>>()
+            val expected =
+                mapOf<String, Any>(
+                    "status" to "ok",
+                    "updateTransactionState" to SharedSettingsUpdateTransactionState.Idle.wireValue,
+                    "updateCheckErrorCode" to "",
+                )
+            val leavingCaller = launch { coalescer.getOrFetch(key) { gate.await() } }
+            val stayingCaller = async { coalescer.getOrFetch(key) { gate.await() } }
+            testScheduler.runCurrent()
+            leavingCaller.cancelAndJoin()
+            gate.complete(expected)
+            assertEquals(expected, stayingCaller.await())
+        }
 
     private fun updateTarget(
         versionCode: Long?,

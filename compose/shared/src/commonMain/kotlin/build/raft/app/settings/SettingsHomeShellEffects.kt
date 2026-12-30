@@ -1960,7 +1960,7 @@ internal fun AppShellRailPlacesEffects(
                     }
                 }
             if (!targetServerId.isNullOrBlank()) {
-                railPlacesStore.reloadAsync(targetServerId)
+                railPlacesStore.reloadIfStaleAsync(targetServerId)
             }
         }
     }
@@ -2071,7 +2071,7 @@ internal fun AppShellMobileRailPlacesEffects(
                     }
                 }
             if (!targetServerId.isNullOrBlank()) {
-                mobileRailPlacesStore.reloadAsync(targetServerId)
+                mobileRailPlacesStore.reloadIfStaleAsync(targetServerId)
             }
         }
     }

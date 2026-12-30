@@ -20,6 +20,7 @@ import build.raft.app.settings.homeSearchFrequentEntityResults
 import build.raft.app.thread.key
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -47,6 +48,83 @@ class HomeSearchServerScopeTest {
     @Test
     fun unknownSearchServerShowsNoCandidates() {
         assertEquals(emptyList(), entityKeys(botiverseHome.scopedToSearchServer(null), "deploy"))
+    }
+
+    @Test
+    fun searchSkipsDuplicateFallbackHomeLoadWhenSharedHomeAlreadyCoversScope() {
+        val emptyOwn = SharedHomeState()
+        assertFalse(
+            homeSearchNeedsFallbackHomeLoad(
+                hasSharedHomeStore = true,
+                liveHome = botiverseHome,
+                ownHome = emptyOwn,
+                searchScopeServerId = "server-a",
+            )
+        )
+        assertFalse(
+            homeSearchNeedsFallbackHomeLoad(
+                hasSharedHomeStore = true,
+                liveHome = botiverseHome,
+                ownHome = emptyOwn,
+                searchScopeServerId = null,
+            )
+        )
+        assertFalse(
+            homeSearchNeedsFallbackHomeLoad(
+                hasSharedHomeStore = true,
+                liveHome = SharedHomeState(content = SharedHomeContentState.Loading()),
+                ownHome = emptyOwn,
+                searchScopeServerId = "server-a",
+            )
+        )
+    }
+
+    @Test
+    fun searchStartsFallbackHomeOnlyWhenSharedHomeMissingMismatchedOrFailed() {
+        val emptyOwn = SharedHomeState()
+        // No shared store -> must start fallback until ownHome loads that server.
+        assertTrue(
+            homeSearchNeedsFallbackHomeLoad(
+                hasSharedHomeStore = false,
+                liveHome = SharedHomeState(),
+                ownHome = emptyOwn,
+                searchScopeServerId = "server-a",
+            )
+        )
+        assertFalse(
+            homeSearchNeedsFallbackHomeLoad(
+                hasSharedHomeStore = false,
+                liveHome = SharedHomeState(),
+                ownHome = botiverseHome,
+                searchScopeServerId = "server-a",
+            )
+        )
+        // Shared store is on another server -> fallback needed until ownHome matches server-b.
+        assertTrue(
+            homeSearchNeedsFallbackHomeLoad(
+                hasSharedHomeStore = true,
+                liveHome = botiverseHome,
+                ownHome = emptyOwn,
+                searchScopeServerId = "server-b",
+            )
+        )
+        assertFalse(
+            homeSearchNeedsFallbackHomeLoad(
+                hasSharedHomeStore = true,
+                liveHome = botiverseHome,
+                ownHome = homeState(serverId = "server-b", channelId = "c-b", channelName = "b"),
+                searchScopeServerId = "server-b",
+            )
+        )
+        // Shared store failed -> fallback needed.
+        assertTrue(
+            homeSearchNeedsFallbackHomeLoad(
+                hasSharedHomeStore = true,
+                liveHome = SharedHomeState(content = SharedHomeContentState.Error(code = "network_error")),
+                ownHome = emptyOwn,
+                searchScopeServerId = "server-a",
+            )
+        )
     }
 
     private fun entityKeys(state: SharedHomeState, query: String): List<String> =
