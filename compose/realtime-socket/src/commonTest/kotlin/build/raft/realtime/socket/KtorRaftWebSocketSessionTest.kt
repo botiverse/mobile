@@ -130,6 +130,32 @@ class KtorRaftWebSocketSessionTest {
     }
 
     @Test
+    fun closeBoundsHungSessionFlushWithTimeoutAndStillCancelsSession() = runTest {
+        val neverCompletes = CompletableDeferred<Unit>()
+        val fake =
+            FakeOkHttpLikeWebSocketSession(
+                parentContext = coroutineContext,
+                flushGate = neverCompletes,
+            )
+        val wrapped = KtorRaftWebSocketSession(fake, closeFlushTimeoutMillis = 500L)
+
+        val closeJob = launch { wrapped.close(RaftWebSocketSession.NORMAL_CLOSURE, "submit") }
+        runCurrent()
+        assertFalse(closeJob.isCompleted)
+
+        advanceTimeBy(499L)
+        runCurrent()
+        assertFalse(closeJob.isCompleted)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertTrue(closeJob.isCompleted)
+        assertTrue(fake.outgoingClosed)
+        assertTrue(fake.sessionJob.isCancelled)
+        assertTrue(wrapped.incoming.receiveCatching().isClosed)
+    }
+
+    @Test
     fun closeSanitizesReservedCodesAndTruncatesUtf8ReasonTo123Bytes() = runTest {
         assertEquals(1000.toShort(), sanitizeWebSocketCloseCode(1000))
         assertEquals(1001.toShort(), sanitizeWebSocketCloseCode(1001))
@@ -211,6 +237,7 @@ class KtorRaftWebSocketSessionTest {
     private class FakeOkHttpLikeWebSocketSession(
         parentContext: CoroutineContext,
         private val beforeProcessFrameGate: CompletableDeferred<Unit>? = null,
+        private val flushGate: CompletableDeferred<Unit>? = null,
     ) : DefaultWebSocketSession {
         val sessionJob: Job = Job(parentContext[Job])
         override val coroutineContext: CoroutineContext = parentContext + sessionJob
@@ -267,7 +294,7 @@ class KtorRaftWebSocketSessionTest {
         }
 
         override suspend fun flush() {
-            // Intentional no-op matching Ktor's OkHttpWebsocketSession & DarwinWebsocketSession.
+            flushGate?.await()
         }
 
         override fun start(negotiatedExtensions: List<WebSocketExtension<*>>) = Unit
