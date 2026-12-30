@@ -434,6 +434,23 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         }
     }
 
+    private final class StringListBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String] = []
+
+        func append(_ value: String) {
+            lock.lock()
+            values.append(value)
+            lock.unlock()
+        }
+
+        var snapshot: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return values
+        }
+    }
+
     private final class EngineQueue: @unchecked Sendable {
         private let lock = NSLock()
         private var engines: [FakeCaptureEngine]
@@ -902,17 +919,14 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         let sessionObject = NSObject()
         let engine = FakeCaptureEngine(startBehavior: .succeed)
         let queue = EngineQueue([engine])
-        let lock = NSLock()
-        var activatedProfiles: [String] = []
+        let activatedProfiles = StringListBox()
 
         let recorder = RaftIosVoiceDictationAudioRecorder(
             notificationCenter: center,
             audioSessionNotificationObject: sessionObject,
             permissionRequester: { true },
             sessionActivator: { requested in
-                lock.lock()
                 activatedProfiles.append(requested)
-                lock.unlock()
                 return requested
             },
             sessionDeactivator: {},
@@ -926,11 +940,8 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         recorder.startCaptureWithProfile(listener: listener, captureProfile: "voice_processing")
         wait(for: [started], timeout: 2.0)
 
-        lock.lock()
-        let recordedProfiles = activatedProfiles
-        lock.unlock()
-        XCTAssertEqual(recordedProfiles, [RaftIosVoiceDictationPolicy.captureProfileRawToken])
-        XCTAssertEqual(recorder.activeCaptureProfile(), RaftIosVoiceDictationPolicy.captureProfileRawToken)
+        XCTAssertEqual(activatedProfiles.snapshot, [RaftIosVoiceDictationPolicy.captureProfileRawToken])
+        XCTAssertEqual(recorder.activeCaptureProfileToken(), RaftIosVoiceDictationPolicy.captureProfileRawToken)
 
         recorder.stopCapture()
     }

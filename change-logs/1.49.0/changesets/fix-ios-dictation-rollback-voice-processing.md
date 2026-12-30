@@ -8,12 +8,12 @@ pull_request: 7294
 
 ## zh-CN
 
-恢复 iOS 语音听写的原始宽带录音模式（`.record` + `.measurement`），避免开启通话模式语音处理后蓝牙耳机切到窄带及回声消除压低轻辅音导致的识别准确率下降。
+恢复 iOS 语音听写的原始高保真录音模式，修复开启语音处理实验后蓝牙耳机降质及识别准确率下降的问题。
 
 ## en
 
-Restored iOS voice dictation capture to raw wideband recording (`.record` + `.measurement`) to prevent Bluetooth HFP narrowband switching and full-duplex voice-chat DSP from degrading dictation recognition accuracy.
+Restored iOS voice dictation to standard high-fidelity recording to avoid Bluetooth audio quality drops and recognition regressions seen with voice-chat processing.
 
 ## ja
 
-iOS の音声入力を元のワイドバンド録音設定（`.record` + `.measurement`）に戻し、通話モードの音声処理や Bluetooth HFP 狭帯域切替による認識精度低下を解消しました。
+iOS の音声入力を標準の高音質録音設定に戻し、通話向け音声処理による Bluetooth 音質低下および認識精度の悪化を解消しました。
