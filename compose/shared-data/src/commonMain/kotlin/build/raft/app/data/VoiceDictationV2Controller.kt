@@ -283,8 +283,16 @@ class VoiceDictationComposerSpan(
     private var prefix: String = baseText.substring(0, start)
     private var suffix: String = baseText.substring(end)
     private var lastLeadingJoinLen: Int = 0
+    private var lastTrailingJoinLen: Int = 0
     private var lastServerText: String = ""
     private var lastServerStableLen: Int = 0
+    private var lastSelectionStart: Int = end
+    private var lastSelectionEnd: Int = end
+    private var hasCustomSelection: Boolean = false
+    private val bufferedImeSnapshots: ArrayDeque<VoiceDictationDetachedSnapshot> = ArrayDeque()
+
+    var imeComposing: Boolean = false
+        private set
 
     var frozenServerText: String = ""
         private set
@@ -361,14 +369,23 @@ class VoiceDictationComposerSpan(
         val selEnd = (selectionEnd ?: selStart).coerceIn(selStart, currentComposerText.length)
         userEdited = true
 
+        fun recordSelection(nextText: String) {
+            lastSelectionStart = selStart
+            lastSelectionEnd = selEnd
+            val nextSpanEnd = (nextText.length - suffix.length).coerceIn(prefix.length, nextText.length)
+            hasCustomSelection = !(selStart == nextSpanEnd && selEnd == nextSpanEnd)
+        }
+
         // Before any text has been written into the current span: re-anchor cleanly without dropping frozenServerText.
         if (!hasAppliedText) {
             prefix = currentComposerText.substring(0, selStart)
             suffix = currentComposerText.substring(selEnd)
             selectedText = if (frozenServerText.isEmpty()) currentComposerText.substring(selStart, selEnd) else ""
             lastLeadingJoinLen = 0
+            lastTrailingJoinLen = 0
             lastComposerText = currentComposerText
             lastProvisionalRange = null
+            recordSelection(currentComposerText)
             return
         }
 
@@ -384,8 +401,10 @@ class VoiceDictationComposerSpan(
             suffix = currentComposerText.substring(nextEnd)
             selectedText = ""
             lastLeadingJoinLen = 0
+            lastTrailingJoinLen = 0
             lastProvisionalRange = null
             lastComposerText = currentComposerText
+            recordSelection(currentComposerText)
             return
         }
 
@@ -397,6 +416,7 @@ class VoiceDictationComposerSpan(
         ) {
             suffix = currentComposerText.substring(spanEnd)
             lastComposerText = currentComposerText
+            recordSelection(currentComposerText)
             return
         }
 
@@ -418,6 +438,7 @@ class VoiceDictationComposerSpan(
                     )
                 }
             lastComposerText = currentComposerText
+            recordSelection(currentComposerText)
             return
         }
         if (lastLeadingJoinLen > 0) {
@@ -438,6 +459,7 @@ class VoiceDictationComposerSpan(
                         )
                     }
                 lastComposerText = currentComposerText
+                recordSelection(currentComposerText)
                 return
             }
         }
@@ -452,11 +474,38 @@ class VoiceDictationComposerSpan(
         suffix = currentComposerText.substring(nextEnd)
         selectedText = ""
         lastLeadingJoinLen = 0
+        lastTrailingJoinLen = 0
         lastText = ""
         lastStableLen = 0
         lastRefined = false
         lastProvisionalRange = null
         lastComposerText = currentComposerText
+        recordSelection(currentComposerText)
+    }
+
+    /**
+     * Tracks IME composition (e.g. Chinese Pinyin) during active recording (`slock#20307`): while
+     * [composing] is true, incoming server snapshots queue without mutating the span; when IME
+     * commits (`composing == false`), queued snapshots replay in order and return the final update.
+     */
+    fun onImeCompositionChanged(composing: Boolean): VoiceDictationComposerUpdate? {
+        if (composing) {
+            imeComposing = true
+            return null
+        }
+        imeComposing = false
+        if (ignoreSubsequentText || bufferedImeSnapshots.isEmpty()) {
+            bufferedImeSnapshots.clear()
+            return null
+        }
+        val queued = bufferedImeSnapshots.toList()
+        bufferedImeSnapshots.clear()
+        var lastUpdate: VoiceDictationComposerUpdate? = null
+        for (snap in queued) {
+            val applied = applyText(text = snap.text, stableLen = snap.stableLen, refined = snap.refined)
+            if (applied != null) lastUpdate = applied
+        }
+        return lastUpdate
     }
 
     /** Strips any frozen pre-edit prefix from an HTTP fallback transcript (`slock#20307`). */
@@ -470,6 +519,7 @@ class VoiceDictationComposerSpan(
                 lastSnapshotText = lastText,
                 lastStableLen = lastStableLen,
                 lastLeadingJoinLen = lastLeadingJoinLen,
+                lastTrailingJoinLen = lastTrailingJoinLen,
                 stopping = stopping,
                 spanStart = spanStart,
                 spanEnd = spanEnd,
@@ -529,6 +579,17 @@ class VoiceDictationComposerSpan(
     ): VoiceDictationComposerUpdate? {
         if (ignoreSubsequentText) return null
         val rawStableLen = stableLen.coerceIn(0, text.length)
+        if (imeComposing) {
+            val snap = VoiceDictationDetachedSnapshot(text = text, stableLen = rawStableLen, refined = refined)
+            val last = bufferedImeSnapshots.lastOrNull()
+            if (!refined && last != null && !last.refined) {
+                bufferedImeSnapshots.removeLast()
+            } else if (bufferedImeSnapshots.size >= 64) {
+                bufferedImeSnapshots.removeLast()
+            }
+            bufferedImeSnapshots.addLast(snap)
+            return null
+        }
         var effectiveText = text
         var effectiveStableLen = rawStableLen
         var effectiveRefined = refined
@@ -541,6 +602,7 @@ class VoiceDictationComposerSpan(
                     lastSnapshotText = lastText,
                     lastStableLen = lastStableLen,
                     lastLeadingJoinLen = lastLeadingJoinLen,
+                    lastTrailingJoinLen = lastTrailingJoinLen,
                     stopping = stopping,
                     spanStart = curSpanStart,
                     spanEnd = curSpanEnd,
@@ -557,6 +619,7 @@ class VoiceDictationComposerSpan(
                 prefix = lastComposerText.substring(0, detachState.spanStart.coerceIn(0, lastComposerText.length))
             }
             lastLeadingJoinLen = detachState.lastLeadingJoinLen
+            lastTrailingJoinLen = detachState.lastTrailingJoinLen
             lastText = detachState.lastSnapshotText
             lastStableLen = detachState.lastStableLen
             if (detachState.clearProvisional) {
@@ -580,6 +643,21 @@ class VoiceDictationComposerSpan(
         if (!hasAppliedText && effectiveText.isEmpty()) return null
         if (frozenServerText.isNotEmpty() && effectiveText.isEmpty() && lastText.isEmpty()) return null
 
+        return applyResolvedText(
+            effectiveText = effectiveText,
+            effectiveStableLen = effectiveStableLen,
+            effectiveRefined = effectiveRefined,
+        )
+    }
+
+    /** Commits already-extracted span text directly without re-running detached prefix extraction. */
+    private fun applyResolvedText(
+        effectiveText: String,
+        effectiveStableLen: Int,
+        effectiveRefined: Boolean,
+    ): VoiceDictationComposerUpdate {
+        val oldSpanStart = prefix.length
+        val oldSpanEnd = (lastComposerText.length - suffix.length).coerceIn(oldSpanStart, lastComposerText.length)
         val clampedStableLen = effectiveStableLen.coerceIn(0, effectiveText.length)
         val leadingSpace = if (voiceDictationNeedsBoundarySpace(prefix, effectiveText)) " " else ""
         val trailingSpace = if (voiceDictationNeedsBoundarySpace(effectiveText, suffix)) " " else ""
@@ -598,8 +676,29 @@ class VoiceDictationComposerSpan(
                 null
             }
 
+        val (caretOffset, selectionEndOffset) =
+            if (hasCustomSelection) {
+                val delta = inserted.length - (oldSpanEnd - oldSpanStart)
+                fun mapOffset(pos: Int): Int =
+                    when {
+                        pos < oldSpanStart -> pos
+                        pos >= oldSpanEnd -> pos + delta
+                        else -> minOf(pos, textEnd)
+                    }
+                val nextStart = mapOffset(lastSelectionStart).coerceIn(0, nextComposerText.length)
+                val nextEnd = mapOffset(lastSelectionEnd).coerceIn(nextStart, nextComposerText.length)
+                lastSelectionStart = nextStart
+                lastSelectionEnd = nextEnd
+                nextStart to nextEnd
+            } else {
+                lastSelectionStart = textEnd
+                lastSelectionEnd = textEnd
+                textEnd to textEnd
+            }
+
         hasAppliedText = true
         lastLeadingJoinLen = leadingSpace.length
+        lastTrailingJoinLen = trailingSpace.length
         lastText = effectiveText
         lastStableLen = clampedStableLen
         lastRefined = effectiveRefined
@@ -613,10 +712,10 @@ class VoiceDictationComposerSpan(
             textStart = textStart,
             stableEnd = stableEnd,
             textEnd = textEnd,
-            caretOffset = textEnd,
+            caretOffset = caretOffset,
             stableLen = clampedStableLen,
             refined = effectiveRefined,
-            selectionEndOffset = textEnd,
+            selectionEndOffset = selectionEndOffset,
             provisionalRange = provisionalRange,
         )
     }
@@ -629,12 +728,17 @@ class VoiceDictationComposerSpan(
             lastText = ""
             lastStableLen = 0
             lastRefined = false
+            lastLeadingJoinLen = 0
+            lastTrailingJoinLen = 0
             val keptSelected = if (userEdited) "" else selectedText
             val restored = "$prefix$keptSelected$suffix"
             val restoredStart = prefix.length
             val restoredEnd = restoredStart + keptSelected.length
             lastComposerText = restored
             lastProvisionalRange = null
+            lastSelectionStart = restoredStart
+            lastSelectionEnd = restoredEnd
+            hasCustomSelection = false
             return VoiceDictationComposerUpdate(
                 composerText = restored,
                 spanStart = restoredStart,
@@ -650,7 +754,11 @@ class VoiceDictationComposerSpan(
             )
         }
         val confirmedPrefix = lastText.substring(0, stableLen)
-        return applyText(text = confirmedPrefix, stableLen = confirmedPrefix.length, refined = false)
+        return applyResolvedText(
+            effectiveText = confirmedPrefix,
+            effectiveStableLen = confirmedPrefix.length,
+            effectiveRefined = false,
+        )
     }
 }
 
@@ -1406,6 +1514,38 @@ class VoiceDictationV2Controller(
         }
     }
 
+    /**
+     * Buffers incoming dictation snapshots while IME composition (e.g. Chinese Pinyin) is active
+     * and replays them cleanly once composition commits (`#triage:#1047`, `slock#20307`).
+     */
+    fun onImeCompositionChanged(composing: Boolean) {
+        legacy?.let {
+            it.onImeCompositionChanged(composing)
+            return
+        }
+        val flushed: Pair<RaftDictationSessionTag, VoiceDictationComposerUpdate>? =
+            synchronized(appLock) {
+                val activeTag = activeAppKey?.let(sessionsByKey::get) ?: return@synchronized null
+                val applied = activeTag.span.onImeCompositionChanged(composing)
+                if (applied != null) {
+                    notifyOtherDictationSpansLocked(writer = activeTag.span, composerText = applied.composerText)
+                    stateFlow.value =
+                        stateFlow.value.copy(
+                            lastUpdate = applied,
+                            provisionalRange = applied.provisionalRange,
+                        )
+                    activeTag to applied
+                } else {
+                    val nextProvisional = activeTag.span.lastProvisionalRange
+                    if (stateFlow.value.provisionalRange != nextProvisional) {
+                        stateFlow.value = stateFlow.value.copy(provisionalRange = nextProvisional)
+                    }
+                    null
+                }
+            }
+        flushed?.let { (tag, update) -> tag.onComposerUpdate(update) }
+    }
+
     fun onOwnerChanged(
         serverId: String?,
         channelId: String? = null,
@@ -1586,8 +1726,7 @@ class VoiceDictationV2Controller(
                                     )
                             }
                         } else if (
-                            activeAppKey == null &&
-                            backgroundAppKey == transcript.key &&
+                            (activeAppKey == transcript.key || (activeAppKey == null && backgroundAppKey == transcript.key)) &&
                             tag.span.lastProvisionalRange == null &&
                             stateFlow.value.provisionalRange != null
                         ) {

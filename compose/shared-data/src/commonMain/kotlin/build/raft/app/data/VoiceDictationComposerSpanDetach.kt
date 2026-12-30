@@ -60,6 +60,7 @@ internal data class VoiceDictationDetachedMutableState(
     var lastSnapshotText: String,
     var lastStableLen: Int,
     var lastLeadingJoinLen: Int,
+    var lastTrailingJoinLen: Int,
     var stopping: Boolean,
     var spanStart: Int,
     var spanEnd: Int,
@@ -268,18 +269,20 @@ internal fun voiceDictationExtractDetachedSnapshot(
 
         val serverStable = normalizedText.substring(0, normalizedStableLen)
         val trimmedPartial = normalizedText.substring(normalizedStableLen).trimStart()
+        val contentEnd = (state.spanEnd - state.lastTrailingJoinLen).coerceAtLeast(state.spanStart)
         if (trimmedPartial.isEmpty()) {
             state.frozenServerText = normalizedText
             state.spanStart = state.spanEnd
             state.lastLeadingJoinLen = 0
+            state.lastTrailingJoinLen = 0
             state.lastSnapshotText = ""
             state.lastStableLen = 0
             state.clearProvisional = true
             return VoiceDictationDetachedExtractResult.Noop
         }
-        if (state.lastSnapshotText.endsWith(trimmedPartial) && state.spanEnd - trimmedPartial.length >= state.spanStart) {
+        if (state.lastSnapshotText.endsWith(trimmedPartial) && contentEnd - trimmedPartial.length >= state.spanStart) {
             if (serverStable.isNotEmpty()) state.frozenServerText = serverStable
-            state.spanStart = state.spanEnd - trimmedPartial.length
+            state.spanStart = contentEnd - trimmedPartial.length
             state.lastLeadingJoinLen = 0
             state.lastSnapshotText = trimmedPartial
             state.lastStableLen = 0
@@ -291,6 +294,7 @@ internal fun voiceDictationExtractDetachedSnapshot(
         state.frozenServerText = if (serverStable.isNotEmpty()) serverStable else normalizedText
         state.spanStart = state.spanEnd
         state.lastLeadingJoinLen = 0
+        state.lastTrailingJoinLen = 0
         state.lastSnapshotText = ""
         state.lastStableLen = 0
         state.clearProvisional = true

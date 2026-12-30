@@ -1226,6 +1226,30 @@ internal class LegacyVoiceDictationV2Controller(
         }
     }
 
+    fun onImeCompositionChanged(composing: Boolean) {
+        val flushed: Pair<LiveSession, VoiceDictationComposerUpdate>? =
+            synchronized(stateLock) {
+                val active = activeSession?.takeIf { !it.aborted } ?: return@synchronized null
+                val applied = active.span.onImeCompositionChanged(composing)
+                if (applied != null) {
+                    notifyOtherDictationSpansLocked(writer = active.span, composerText = applied.composerText)
+                    stateFlow.value =
+                        stateFlow.value.copy(
+                            lastUpdate = applied,
+                            provisionalRange = applied.provisionalRange,
+                        )
+                    active to applied
+                } else {
+                    val nextProvisional = active.span.lastProvisionalRange
+                    if (stateFlow.value.provisionalRange != nextProvisional) {
+                        stateFlow.value = stateFlow.value.copy(provisionalRange = nextProvisional)
+                    }
+                    null
+                }
+            }
+        flushed?.let { (session, update) -> session.onComposerUpdate(update) }
+    }
+
     /**
      * Aborts any active or background dictation session when the user switches server, channel, or
      * thread, clearing per-owner quota and exhausted state.
@@ -2886,8 +2910,7 @@ internal class LegacyVoiceDictationV2Controller(
                                         )
                                 }
                             } else if (
-                                activeSession == null &&
-                                backgroundSession === session &&
+                                (activeSession === session || (activeSession == null && backgroundSession === session)) &&
                                 session.span.lastProvisionalRange == null &&
                                 stateFlow.value.provisionalRange != null
                             ) {
