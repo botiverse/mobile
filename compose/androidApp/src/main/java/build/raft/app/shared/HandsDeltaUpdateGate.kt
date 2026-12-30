@@ -972,7 +972,7 @@ internal fun handsUpdateStatusPayloadIsCacheable(payload: Map<String, Any>): Boo
             (payload["updateTransactionState"] as? String).orEmpty()
         )
     if (state == SharedSettingsUpdateTransactionState.Failed) return false
-    return !handsUpdateStateIsActiveTransaction(state)
+    return !state.hasInFlightTarget()
 }
 
 /**
