@@ -8,6 +8,7 @@ import build.raft.app.SharedThreadStoreTest.FakeThreadApi
 import build.raft.app.SharedThreadStoreTestFixtures.member
 import build.raft.app.data.ActivityReadOnArrivalMaxWaitMillis
 import build.raft.app.data.ActivityReadOnArrivalQuietMillis
+import build.raft.app.data.ActivityUnreadStateFlipped
 import build.raft.app.data.ChannelUnreadSnapshot
 import build.raft.app.data.ConversationReadOnSight
 import build.raft.app.data.DataResult
@@ -81,6 +82,49 @@ class SharedThreadStoreReadPastMissedMessagesTest {
         assertEquals(15L, h.lastReadSeq, "filled: read as usual")
         assertEquals(1, h.api.catchUpCalls)
         h.close()
+    }
+
+    @Test
+    fun stayingAtTailDuringGapFillDoesNotFalselyDropHeldArrivalReadOrFlipUnread() = runTest {
+        // #raft-architecture:#81: a live message with server-global seq > currentMaxSeq + 1
+        // sets missedAfterSeq while /messages/sync fills, triggering MarkVisibleRead on the next
+        // frame. Staying at the tail must NOT transiently hide readOnSight, fire leftListeners,
+        // drop the held arrival read as missed_messages, or flip the row to unread.
+        val h = harness(serverUnread = 2)
+        val leftChannels = mutableListOf<String>()
+        val removeLeftListener = h.registry.addLeftListener { leftChannels += it }
+        try {
+            h.api.releaseCatchUp = CompletableDeferred()
+            h.api.catchUpBodyTexts.addLast(pageRangeResponse(10L..14L))
+
+            h.arrives(14L)
+            assertEquals(10L, h.page.state.value.payload.missedAfterSeq)
+            assertEquals(0, h.unread, "suppressed on arrival while reading at tail")
+
+            // Next Compose frame reacts to missedAfterSeq changing null -> 10.
+            h.pageShowsItsTail()
+            wait(ActivityReadOnArrivalQuietMillis)
+
+            assertEquals(emptyList(), leftChannels, "staying at tail must not fire spurious left")
+            assertEquals(0, h.unread, "must not falsely retract arrival read or flip unread while fill runs")
+            assertEquals(emptyList(), h.flips, "no spurious unread flip while fill runs")
+            assertEquals(listOf("read@10"), h.reads, "still waits for the hole to fill before sending read@14")
+
+            // Gap fill completes cleanly within the unfilled wait window.
+            h.api.releaseCatchUp?.complete(Unit)
+            wait(1)
+            assertEquals((10L..14L).toList(), h.shownSeqs)
+            assertEquals(null, h.page.state.value.payload.missedAfterSeq)
+            h.pageShowsItsTail()
+            wait(ActivityReadOnArrivalMaxWaitMillis)
+
+            assertEquals(14L, h.lastReadSeq, "once filled, read advances to 14")
+            assertEquals(0, h.unread)
+            assertEquals(emptyList(), h.flips, "zero unread flips across the whole live arrival + gap fill")
+        } finally {
+            removeLeftListener()
+            h.close()
+        }
     }
 
     @Test
@@ -235,6 +279,7 @@ class SharedThreadStoreReadPastMissedMessagesTest {
         val registry: ConversationReadOnSight,
         val foreground: MutableStateFlow<Boolean>,
         val reads: List<String>,
+        val flips: MutableList<ActivityUnreadStateFlipped>,
     ) {
         val lastReadSeq: Long? get() = reads.lastOrNull()?.substringAfter('@')?.toLong()
         val shownSeqs: List<Long> get() = page.state.value.payload.messages.mapNotNull { it.seq }
@@ -301,6 +346,7 @@ class SharedThreadStoreReadPastMissedMessagesTest {
                 readOnSight = registry,
             )
         val foreground = MutableStateFlow(true)
+        val flips = mutableListOf<ActivityUnreadStateFlipped>()
         val row = activityItem("channel-1").copy(latestActivitySeq = "10", readStateLatestActivitySeq = "10")
         val later = row.copy(unreadCount = serverUnread, latestActivitySeq = "15", readStateLatestActivitySeq = "15")
         val activity =
@@ -315,6 +361,7 @@ class SharedThreadStoreReadPastMissedMessagesTest {
                 subscribeReadOnSightLeft = registry::addLeftListener,
                 readOnSightThrough = registry::readThrough,
                 appForeground = foreground,
+                unreadFlipSink = { _, event -> flips += event },
             )
         activity.updateRuntimeIntegrations(readReceiptCoordinator = coordinator)
         activity.dispatch(SharedActivityIntent.LoadInitial)
@@ -323,7 +370,8 @@ class SharedThreadStoreReadPastMissedMessagesTest {
         wait(5_000)
         assertEquals(listOf("read@10"), reads, "the page shows m10 and has read it")
         assertEquals(1, activity.state.value.items.size, "Activity lists the conversation: ${activity.state.value.errorCode}")
-        return Harness(page, pageScope, api, activity, registry, foreground, reads)
+        flips.clear()
+        return Harness(page, pageScope, api, activity, registry, foreground, reads, flips)
     }
 
     private class RecordingReads(private val reads: MutableList<String>) : ReadReceiptRepository {

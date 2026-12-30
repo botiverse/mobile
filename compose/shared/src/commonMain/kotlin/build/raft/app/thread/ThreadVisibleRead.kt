@@ -185,9 +185,8 @@ internal class ThreadVisibleRead(
     }
 
     suspend fun markVisibleRead(visibleTailIndex: Int? = null) {
-        // Shown again below only once this read is known to go out for the live tail.
-        readOnSight.hide(readOnSightOwner)
         if (!visibleReadShown) {
+            readOnSight.hide(readOnSightOwner)
             diagnosticsLogger?.invoke("thread_read_skip reason=not_shown")
             return
         }
@@ -196,11 +195,15 @@ internal class ThreadVisibleRead(
             authorityState.accessResolution != ThreadAccessResolution.Resolved ||
             !authorityState.writeActionsEnabled
         ) {
+            readOnSight.hide(readOnSightOwner)
             diagnosticsLogger?.invoke("thread_read_skip reason=write_authority_closed")
             return
         }
-        val expectedProvenance = dataSource.currentReplyCacheProvenance() ?: return
-        if (visiblePayloadOwnerScopeId != expectedProvenance.threadPayloadOwnerScopeId) return
+        val expectedProvenance = dataSource.currentReplyCacheProvenance()
+        if (expectedProvenance == null || visiblePayloadOwnerScopeId != expectedProvenance.threadPayloadOwnerScopeId) {
+            readOnSight.hide(readOnSightOwner)
+            return
+        }
         val expectedRoute = authorityState.payload.resolveThreadRouteIdentity()
         fun authorityStillCurrent(): Boolean {
             val currentState = currentState()
@@ -209,9 +212,17 @@ internal class ThreadVisibleRead(
                 currentState.payload.resolveThreadRouteIdentity() == expectedRoute &&
                 dataSource.isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)
         }
-        if (!authorityStillCurrent()) return
-        val marker = authorityState.payload.visibleReadMarker(visibleTailIndex) ?: return
+        if (!authorityStillCurrent()) {
+            readOnSight.hide(readOnSightOwner)
+            return
+        }
+        val marker = authorityState.payload.visibleReadMarker(visibleTailIndex)
+        if (marker == null) {
+            readOnSight.hide(readOnSightOwner)
+            return
+        }
         if (marker.channelId == markedUnreadHoldChannelId) {
+            readOnSight.hide(readOnSightOwner)
             diagnosticsLogger?.invoke(
                 "thread_read_skip channelId=${marker.channelId} reason=marked_unread_hold latest=${marker.latestMessageId}"
             )
@@ -223,12 +234,17 @@ internal class ThreadVisibleRead(
         // Read on sight only at the live tail: scrolled up, a live append is not read (task #232),
         // so Activity must count it as the server does. Nor is the end of a window that stops short of the
         // conversation's newest message its live tail (#wg-mobile-sync:#582).
+        // Update readOnSight atomically instead of calling hide() at entry: a transient hide/show
+        // while staying at the tail synchronously fires leftListeners and falsely drops held
+        // arrival reads as `missed_messages` during brief live gap-fills (#raft-architecture:#81).
         if (
             !authorityState.payload.canLoadMoreAfter &&
             (visibleTailIndex == null || authorityState.payload.visibleReadMarker(null) == marker) &&
             currentViewportFollowsLatest()
         ) {
             readOnSight.show(readOnSightOwner, marker.channelId) { readOnSightThrough(marker.channelId) }
+        } else {
+            readOnSight.hide(readOnSightOwner)
         }
         // #raft-architecture:#67: a newly shown message that @-mentions the viewer (a task's assignment
         // receipt, which the unread does not count) is read now: the server keeps the @ until the read

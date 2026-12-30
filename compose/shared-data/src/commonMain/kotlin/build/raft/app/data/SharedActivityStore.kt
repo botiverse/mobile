@@ -4735,6 +4735,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             ),
             summarySource = "activity_arrival_read_dropped",
             invalidateOtherFilters = true,
+            unreadFlipSource = ActivityUnreadFlipSource.RealtimeEvent,
         )
     }
 

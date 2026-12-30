@@ -46,6 +46,7 @@ class SharedActivityStoreReadOnArrivalQueueTest {
         val foreground: MutableStateFlow<Boolean>,
         val inbox: FakeInboxRepository,
         val checks: MutableList<ActivityInPlaceCheck> = mutableListOf(),
+        val flips: MutableList<ActivityUnreadStateFlipped> = mutableListOf(),
     )
 
     private val page = Any()
@@ -132,6 +133,7 @@ class SharedActivityStoreReadOnArrivalQueueTest {
         reading?.let { registry.show(page, it) }
         val foreground = MutableStateFlow(true)
         val checks = mutableListOf<ActivityInPlaceCheck>()
+        val flips = mutableListOf<ActivityUnreadStateFlipped>()
         val row = initialRowOverride ?: activityItem("channel-1").copy(latestActivitySeq = "10", readStateLatestActivitySeq = "10")
         val baseInbox = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(row))) + laterRows.map { snapshot(listOf(it)) })
         val inbox =
@@ -159,6 +161,7 @@ class SharedActivityStoreReadOnArrivalQueueTest {
                 subscribeReadOnSightLeft = registry::addLeftListener,
                 readOnSightThrough = readOnSightThrough,
                 appForeground = foreground,
+                unreadFlipSink = { _, event -> flips += event },
             )
         storeRef = store
         store.updateRuntimeIntegrations(readReceiptCoordinator = coordinator)
@@ -173,7 +176,8 @@ class SharedActivityStoreReadOnArrivalQueueTest {
         }
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
-        return Fixture(store, readRepo, coordinator, registry, foreground, baseInbox, checks)
+        flips.clear()
+        return Fixture(store, readRepo, coordinator, registry, foreground, baseInbox, checks, flips)
     }
 
     private fun syncChanges(vararg changes: String): List<RaftSyncInboxRowChange> =
@@ -654,6 +658,13 @@ class SharedActivityStoreReadOnArrivalQueueTest {
         assertEquals(emptyList(), f.readRepo.calls, "unfilled read is never sent past the hole")
         assertEquals(1, f.unread, "suppressed unread retracted immediately")
         assertTrue(f.store.state.value.items.first().hasMention, "suppressed mention retracted immediately")
+        val retractionFlip = f.flips.single()
+        assertEquals(ActivityUnreadFlipDirection.ToUnread, retractionFlip.direction)
+        assertEquals(
+            ActivityUnreadFlipSource.RealtimeEvent,
+            retractionFlip.source,
+            "dropped arrival read retraction must not report source=list_refresh (#raft-architecture:#81)",
+        )
 
         // Server sync row arrives with 4 unreads (m11-m14) -> check carries ;arrival_read_dropped=missed_messages.
         f.store.applySyncInboxRows(
