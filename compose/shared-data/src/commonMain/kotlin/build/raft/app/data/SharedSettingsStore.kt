@@ -1214,6 +1214,10 @@ class SharedSettingsDataSource(
         return DataResult.Content(hydrated)
     }
 
+    /** Whether canonical machine list updates flow through a shared [SharedComputersStore]. */
+    val hasSharedComputersSource: Boolean
+        get() = computersSource != null
+
     /** Reactive canonical computer snapshots for [serverId] from [SharedComputersStore]. */
     fun observeComputersForServer(serverId: String): Flow<SettingsComputersLiveUpdate>? =
         computersSource?.observeSettingsComputersForServer(serverId)
@@ -4755,19 +4759,35 @@ class SharedSettingsStore(
         }
     }
 
-    /** `computer:restart:done` for the restart this page started; a success reloads the machine. */
+    /** `computer:restart:done`: only the client that initiated the restart reloads immediately on success (`slock#20321`). */
     private suspend fun applyComputerRestartDone(event: ComputerRestartDone) {
         val progress = _state.value.computerControl.restart
-        if (progress != null && progress.machineId == event.machineId && !progress.done &&
-            (progress.requestId == null || progress.requestId == event.requestId)
-        ) {
+        val ownRestart =
+            progress != null && progress.machineId == event.machineId && !progress.done &&
+                (progress.requestId == null || progress.requestId == event.requestId)
+        if (ownRestart) {
             diagnosticsLogger("settings_computer_restart_done machineId=${event.machineId} ok=${event.ok}")
             finishComputerRestart(
                 computerRestartGeneration,
                 progress.copy(requestId = event.requestId, done = true, errorCode = if (event.ok) null else event.error ?: "restart_failed")
             )
+            if (event.ok) {
+                if (dataSource.hasSharedComputersSource) {
+                    // Process-level computerRestartDoneSink already runs the single immediate `/machines`
+                    // re-read into SharedComputersStore (and observeComputersForServer paints both
+                    // Computers and ComputerDetail); only ComputerDetail needs its agents section reloaded.
+                    if (
+                        _state.value.route.destination == SharedSettingsDestination.ComputerDetail &&
+                        _state.value.route.itemId == event.machineId
+                    ) {
+                        dataSource.loadComputerDetail(event.machineId, forceComputers = false)
+                            .applyToState(SharedSettingsDestination.ComputerDetail) { copy(computerDetail = it) }
+                    }
+                } else {
+                    reloadComputerAfterControl(event.machineId)
+                }
+            }
         }
-        if (event.ok) reloadComputerAfterControl(event.machineId)
     }
 
     /** Re-reads the machine a restart or upgrade touched: its detail page, or the Computers page's cards. */

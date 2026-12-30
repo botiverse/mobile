@@ -299,9 +299,94 @@ class SharedSettingsStoreComputersTest {
         val refused = detail.state.value.computerControl.restart
         assertEquals("computer_offline", refused?.errorCode)
         assertEquals(true, refused?.failed)
-        // A done frame for another request leaves it alone.
+        // A done frame for another request leaves it alone and does not trigger an immediate reload.
+        repository.calls.clear()
         detail.accept(SharedSettingsIntent.ApplyRealtimeEvent("server-1", ComputerRestartDone("m-2", "op-9", ok = true)))
         assertEquals(refused, detail.state.value.computerControl.restart)
+        assertTrue(repository.calls.isEmpty(), "non-own restart:done must not reload immediately: ${repository.calls}")
+    }
+
+    @Test
+    fun broadcastOrFailedComputerRestartDoneDoesNotReloadComputersListOrDetail() = runTest {
+        val repository = detailRepository()
+        repository.restartComputerResult = DataResult.Content(SettingsComputerRestartResult("m-1", requestId = "op-1"))
+        val list = store(repository, standalone = true)
+        list.accept(SharedSettingsIntent.LoadPageContent(SharedSettingsDestination.Computers))
+        repository.calls.clear()
+
+        // Another client's restart succeeding on the Computers list triggers no direct unthrottled reload here
+        // (background refresh is paced by ComputersLiveRefreshCoordinator).
+        list.accept(SharedSettingsIntent.ApplyRealtimeEvent("server-1", ComputerRestartDone("m-1", "op-other", ok = true)))
+        assertTrue(repository.calls.isEmpty(), "non-own restart:done must not immediately reload list: ${repository.calls}")
+
+        // Our own restart failing triggers no /machines reload either.
+        list.accept(SharedSettingsIntent.RestartComputer("m-1"))
+        repository.calls.clear()
+        list.accept(SharedSettingsIntent.ApplyRealtimeEvent("server-1", ComputerRestartDone("m-1", "op-1", ok = false, error = "control_busy")))
+        assertEquals("control_busy", list.state.value.computerControl.restart?.errorCode)
+        assertTrue(repository.calls.isEmpty(), "failed own restart must not reload list: ${repository.calls}")
+    }
+
+    @Test
+    fun ownComputerRestartDoneWithSharedComputersSourceAvoidsDuplicateMachinesFetch() = runTest {
+        var machinesFetches = 0
+        val computersApi =
+            object : RaftComputersApi {
+                override suspend fun machines(serverId: ServerId): HomeNetworkResponse {
+                    machinesFetches += 1
+                    return HomeNetworkResponse(
+                        code = 200,
+                        bodyText = """{"machines":[{"id":"m-1","name":"Alpha","status":"online","isComputer":true}]}""",
+                    )
+                }
+
+                override suspend fun registerMachine(serverId: ServerId, body: String): HomeNetworkResponse = error("unused")
+                override suspend fun renameMachine(serverId: ServerId, machineId: String, body: String): HomeNetworkResponse = error("unused")
+                override suspend fun deleteMachine(serverId: ServerId, machineId: String): HomeNetworkResponse = error("unused")
+                override suspend fun rotateMachineKey(serverId: ServerId, machineId: String): HomeNetworkResponse = error("unused")
+                override suspend fun machineWorkspaces(serverId: ServerId, machineId: String): HomeNetworkResponse = error("unused")
+                override suspend fun runtimeModels(serverId: ServerId, machineId: String, runtime: String): HomeNetworkResponse = error("unused")
+                override suspend fun deleteMachineWorkspace(serverId: ServerId, machineId: String, directoryName: String): HomeNetworkResponse = error("unused")
+            }
+        val computersStore =
+            SharedComputersStore(
+                computersApiClient = RaftComputersApiClient(computersApi),
+                scope = backgroundScope,
+                ownerProvider = { SharedComputersOwner("https://api.example", "user-1", "login-1") },
+            )
+        val repository = detailRepository()
+        repository.restartComputerResult = DataResult.Content(SettingsComputerRestartResult("m-1", requestId = "op-1"))
+        val settingsStore =
+            SharedSettingsStore(
+                dataSource =
+                    SharedSettingsDataSource(
+                        sessionStore = InMemoryRaftAuthSessionStore(settingsStoreSampleSession()),
+                        settingsRepository = repository,
+                        computersSource = computersStore,
+                    ),
+                scope = backgroundScope,
+                standaloneNavigation = true,
+            )
+
+        // 1. On Computers list: own restart:done leaves the single immediate /machines fetch to process sink.
+        settingsStore.accept(SharedSettingsIntent.LoadPageContent(SharedSettingsDestination.Computers))
+        runCurrent()
+        assertEquals(1, machinesFetches)
+        settingsStore.accept(SharedSettingsIntent.RestartComputer("m-1"))
+        settingsStore.accept(SharedSettingsIntent.ApplyRealtimeEvent("server-1", ComputerRestartDone("m-1", "op-1", ok = true)))
+        runCurrent()
+        assertEquals(1, machinesFetches, "Computers list must not duplicate the process sink's /machines fetch")
+
+        // 2. On ComputerDetail: own restart:done reloads agents without forcing a duplicate /machines fetch.
+        advanceTimeBy(COMPUTER_RESTART_DONE_DISPLAY_MILLIS + 1)
+        settingsStore.accept(SharedSettingsIntent.LoadPageContent(SharedSettingsDestination.ComputerDetail, "m-1"))
+        runCurrent()
+        val fetchesBeforeDetailRestart = machinesFetches
+        repository.calls.clear()
+        settingsStore.accept(SharedSettingsIntent.RestartComputer("m-1"))
+        settingsStore.accept(SharedSettingsIntent.ApplyRealtimeEvent("server-1", ComputerRestartDone("m-1", "op-1", ok = true)))
+        runCurrent()
+        assertEquals(fetchesBeforeDetailRestart, machinesFetches, "ComputerDetail must not force a duplicate /machines fetch")
     }
 
     @Test

@@ -331,11 +331,20 @@ private class RealtimeGuardedSinkRegistration(
     // All `RealtimeRefreshScope.Machines` pushes (`machine:status`, `machine:updated`,
     // `machine:capabilities`, `computer:upgrade:*`, `machine:upgrade-request`, `daemon:status`):
     // updates SharedComputersStore directly for servers with a loaded or observed slice even while
-    // the Computers page is not visible (#wg-mobile-feedback:#273).
-    private var machinesRealtimeSink: ((serverId: String, event: RealtimeRefreshRequired) -> Unit)? = null
+    // the Computers page is not visible (#wg-mobile-feedback:#273, #wg-mobile-sync:#642).
+    private var machinesRealtimeSink: (suspend (serverId: String, event: RealtimeRefreshRequired) -> Unit)? = null
 
-    fun installMachinesRealtimeSink(sink: (serverId: String, event: RealtimeRefreshRequired) -> Unit) {
+    fun installMachinesRealtimeSink(sink: suspend (serverId: String, event: RealtimeRefreshRequired) -> Unit) {
         machinesRealtimeSink = sink
+    }
+
+    // `computer:restart:done` relayed to `server:<id>`: only `ok = true` re-reads `/machines`,
+    // immediately for the initiating client and throttled (15 s + jitter) for other clients
+    // (`#wg-mobile-sync:#642`, `#triage:#888`, web `slock#20321`).
+    private var computerRestartDoneSink: (suspend (serverId: String, event: build.raft.app.model.ComputerRestartDone) -> Unit)? = null
+
+    fun installComputerRestartDoneSink(sink: suspend (serverId: String, event: build.raft.app.model.ComputerRestartDone) -> Unit) {
+        computerRestartDoneSink = sink
     }
 
     // `RealtimeRefreshScope.Reminders` (`reminder:fired`, `reminder:scheduled`, `reminder:canceled`):
@@ -629,11 +638,25 @@ private class RealtimeGuardedSinkRegistration(
             if (acceptedEvent is RealtimeRefreshRequired && acceptedEvent.isMachineStatusUpdate()) {
                 machineStatusSink?.invoke(serverId, acceptedEvent)
             }
-            if (acceptedEvent is RealtimeRefreshRequired && acceptedEvent.scope == RealtimeRefreshScope.Machines) {
+            // Skip the AppShell normal-topic mirror (`process_realtime`): iOS/Desktop already delivered
+            // this frame via ProcessRealtimeIngressCoordinator (`process_normal_realtime`), while Android
+            // delivers once via raw ingest (`process_raw_ingest`). Double delivery would duplicate
+            // own-operation immediate `/machines` re-reads or schedule a spurious trailing fetch.
+            if (
+                acceptedEvent is RealtimeRefreshRequired &&
+                acceptedEvent.scope == RealtimeRefreshScope.Machines &&
+                acceptedSource != "process_realtime"
+            ) {
                 val eventServerId = acceptedEvent.serverId?.value?.trim()
                 if (eventServerId.isNullOrEmpty() || eventServerId == serverId) {
                     machinesRealtimeSink?.invoke(serverId, acceptedEvent)
                 }
+            }
+            if (
+                acceptedEvent is build.raft.app.model.ComputerRestartDone &&
+                acceptedSource != "process_realtime"
+            ) {
+                computerRestartDoneSink?.invoke(serverId, acceptedEvent)
             }
             if (acceptedEvent is RealtimeRefreshRequired && acceptedEvent.scope == RealtimeRefreshScope.Reminders) {
                 val eventServerId = acceptedEvent.serverId?.value?.trim()

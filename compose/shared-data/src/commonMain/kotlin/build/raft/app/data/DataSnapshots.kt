@@ -3088,6 +3088,7 @@ data class SettingsComputerBroadcastPolicySnapshot(
  * `earlier_recovery_pending`; [unit], [killMode] and [scope] (`user` / `system`) only when a
  * systemd-unit failure named them.
  */
+@Serializable
 data class SettingsComputerUpgradeFailureHintSnapshot(
     val reason: String,
     val unit: String? = null,
@@ -3100,16 +3101,18 @@ data class SettingsComputerUpgradeFailureHintSnapshot(
  * space. [neededBytes] and [freeBytes] are present when the Computer's refusal named both sizes,
  * and null when the installer reported `disk_full` without sizes.
  */
+@Serializable
 data class SettingsComputerUpgradeDiskFullSnapshot(
     val neededBytes: Long? = null,
     val freeBytes: Long? = null
 )
 
+@Serializable
 data class SettingsComputerUpgradeRequestSnapshot(
     val id: String,
     val targetVersion: String,
     val requestedAt: String,
-    /** `pending`, `done`, `failed` or `no_response`. */
+    /** `pending`, `done`, `failed`, `no_response` or `succeeded_late`. */
     val state: String,
     val observedVersion: String? = null,
     val reason: String? = null,
@@ -3128,7 +3131,9 @@ data class SettingsComputerUpgradeRequestSnapshot(
     /** Server `failureHint` (a failed request only): what to run on the machine. */
     val failureHint: SettingsComputerUpgradeFailureHintSnapshot? = null,
     /** Server `diskFull` (slock #16536, a failed request only): out of disk space, no install command. */
-    val diskFull: SettingsComputerUpgradeDiskFullSnapshot? = null
+    val diskFull: SettingsComputerUpgradeDiskFullSnapshot? = null,
+    /** Set on a request the server sent by itself, retrying an earlier failed request (`slock#20321`). */
+    val autoRetryOfRequestId: String? = null
 )
 
 /** `versionGate` of a machines row (slock packages/shared/src/index.ts `ComputerVersionGate`). */

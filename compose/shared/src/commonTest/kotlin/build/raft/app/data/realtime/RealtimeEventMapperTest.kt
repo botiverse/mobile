@@ -1171,6 +1171,45 @@ class RealtimeEventMapperTest {
     }
 
     @Test
+    fun machineUpgradeRequestCarriesUpgradeRequestPayloadAndHandlesAbsentPayload() {
+        val mapper = RealtimeEventMapper()
+        val withPayload =
+            mapper.map(
+                RealtimeSocketEvents.MachineUpgradeRequest,
+                """
+                {
+                  "machineId": "machine-1",
+                  "upgradeRequest": {
+                    "id": "req-retry-2",
+                    "targetVersion": "1.84.2",
+                    "requestedAt": "2026-12-30T11:00:00.000Z",
+                    "state": "pending",
+                    "phase": "draining",
+                    "drainingAgentIds": ["agent-1", "agent-2"],
+                    "autoRetryOfRequestId": "req-1"
+                  }
+                }
+                """.trimIndent(),
+            ) as RealtimeRefreshRequired
+        assertEquals(RealtimeRefreshScope.Machines, withPayload.scope)
+        assertEquals(RealtimeSocketEvents.MachineUpgradeRequest, withPayload.reason)
+        assertEquals("machine-1", withPayload.subjectId)
+        assertEquals("req-retry-2", withPayload.machineUpgradeRequest?.id)
+        assertEquals("pending", withPayload.machineUpgradeRequest?.state)
+        assertEquals("draining", withPayload.machineUpgradeRequest?.phase)
+        assertEquals(listOf("agent-1", "agent-2"), withPayload.machineUpgradeRequest?.drainingAgentIds)
+        assertEquals("req-1", withPayload.machineUpgradeRequest?.autoRetryOfRequestId)
+
+        val withoutPayload =
+            mapper.map(
+                RealtimeSocketEvents.MachineUpgradeRequest,
+                """{"machineId":"machine-1"}""",
+            ) as RealtimeRefreshRequired
+        assertEquals("machine-1", withoutPayload.subjectId)
+        assertNull(withoutPayload.machineUpgradeRequest)
+    }
+
+    @Test
     fun computerPairingEventsCarryThePairingsRowIdOnly() {
         // slock services/computerPairingService.ts, to `user:<id>` only: `{pairingRef}`, and
         // `{pairingRef, reason: "conflict"}` on a voided one.

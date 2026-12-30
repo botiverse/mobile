@@ -2242,6 +2242,12 @@ data class RealtimeRefreshRequired(
      * when present on the wire row (null when omitted).
      */
     val channelGuestVisible: Boolean? = null,
+    /**
+     * `machine:upgrade-request` carrying `{ machineId, upgradeRequest }` (`slock#20321`):
+     * the Computer's current upgrade request state so rows update in place before the throttled
+     * `/machines` re-read lands. Null when absent on older servers or unrelated refresh events.
+     */
+    val machineUpgradeRequest: build.raft.app.data.SettingsComputerUpgradeRequestSnapshot? = null,
 ) : RealtimeEvent
 
 /**

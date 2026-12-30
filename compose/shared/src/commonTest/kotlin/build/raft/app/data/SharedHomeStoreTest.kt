@@ -1435,6 +1435,24 @@ class SharedHomeStoreTest {
             advanceTimeBy(60_000L)
             runCurrent()
             assertEquals(settled, computersApi.calls.size)
+
+            // Broadcast machine:upgrade-request uses the same throttled machine-notification limiter (#triage:#888).
+            store.accept(
+                SharedHomeIntent.ApplyRealtimeEvent(
+                    serverId = "server-1",
+                    event =
+                        RealtimeRefreshRequired(
+                            RealtimeRefreshScope.Machines,
+                            reason = "machine:upgrade-request",
+                            serverId = ServerId("server-1"),
+                        ),
+                )
+            )
+            runCurrent()
+            assertEquals(settled, computersApi.calls.size, "machine:upgrade-request must not fire synchronously")
+            advanceTimeBy(1_500L)
+            runCurrent()
+            assertEquals(settled + 1, computersApi.calls.size)
             scope.cancel()
         }
 
