@@ -24,12 +24,25 @@ import build.raft.app.shell.RaftNavBadgeInputs
 import build.raft.app.shell.RaftServerMenuEntry
 import build.raft.app.shell.raftNavShowsBadge
 import build.raft.app.shell.raftServerMenuModel
+import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -741,18 +754,433 @@ class SharedFollowedTaskUnreadStoreTest {
         assertEquals(setOf("task-conv-x"), store.state.value.unreadConversationIdsFor("srv-1"))
     }
 
+    @Test
+    fun interleavedRefreshReadReceiptAndLateResponseNeverRegressesReadWatermark() = runTest {
+        val initialEntries =
+            setOf(
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-1",
+                    taskId = "task-1",
+                    latestActivitySeq = "105",
+                    latestActivityMessageId = "msg-105",
+                    latestActivityAt = "2026-12-30T08:00:00Z",
+                    replyCount = 5,
+                )
+            )
+        val lateRefreshA = CompletableDeferred<Set<FollowedTaskUnreadEntry>>()
+        val followUpRefreshB = CompletableDeferred<Set<FollowedTaskUnreadEntry>>()
+        val finalRefreshC = CompletableDeferred<Set<FollowedTaskUnreadEntry>>()
+        var callCount = 0
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource =
+                    object : FollowedTaskUnreadDataSource {
+                        override suspend fun readUnreadTaskConversationIds(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<String> = readUnreadTaskEntries(serverId, fetchReason).mapTo(linkedSetOf()) { it.conversationId }
+
+                        override suspend fun readUnreadTaskEntries(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<FollowedTaskUnreadEntry> =
+                            when (++callCount) {
+                                1 -> initialEntries
+                                2 -> lateRefreshA.await()
+                                3 -> followUpRefreshB.await()
+                                else -> finalRefreshC.await()
+                            }
+                    },
+                scope = this,
+                appForeground = MutableStateFlow(true),
+                realtimeThrottleMillis = 0L,
+            )
+
+        store.load("srv-1")
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-1"), store.state.value.unreadConversationIdsFor("srv-1"))
+
+        // Start refresh A and advance so it is genuinely suspended in flight on lateRefreshA.
+        store.refresh("srv-1", InboxFetchReason.Visibility)
+        runCurrent()
+        assertEquals(2, callCount, "refresh A should be suspended in flight")
+
+        // While refresh A is in flight: read receipt advances watermark to seq 108,
+        // then an out-of-order older read-state push arrives with maxReadSeq = 104,
+        // and another refresh (B) is queued behind in-flight refresh A.
+        store.markConversationRead("srv-1", ChannelId("task-conv-1"), TaskId("task-1"), maxReadSeq = "108")
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+        store.applyRealtimeEvent(
+            eventServerId = "srv-1",
+            event =
+                PerReceiverReadStateChanged(
+                    serverId = ServerId("srv-1"),
+                    scopes =
+                        listOf(
+                            PerReceiverReadStateScope(
+                                scopeId = ChannelId("task-conv-1"),
+                                maxReadSeq = 104L,
+                                readStateVersion = 1L,
+                                unreadCount = 0,
+                                markedUnread = false,
+                            )
+                        ),
+                ),
+            currentUserId = "user-me",
+        )
+        store.refresh("srv-1", InboxFetchReason.Manual)
+
+        // Refresh A returns late with stale seq 105 (plus another unread task):
+        // task-conv-1 stays suppressed and queued refresh B immediately starts.
+        lateRefreshA.complete(
+            setOf(
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-1",
+                    taskId = "task-1",
+                    latestActivitySeq = "105",
+                    latestActivityMessageId = "msg-105",
+                    latestActivityAt = "2026-12-30T08:00:00Z",
+                    replyCount = 5,
+                ),
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-2",
+                    taskId = "task-2",
+                    latestActivitySeq = "200",
+                    latestActivityMessageId = "msg-200",
+                ),
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-2"), store.state.value.unreadConversationIdsFor("srv-1"))
+        assertEquals(3, callCount, "queued follow-up refresh B should start once refresh A finishes")
+
+        // Refresh B returns seq 107 (> older push 104, <= confirmed watermark 108):
+        // proves the read watermark stayed at 108 and did not regress to 104 or 105.
+        followUpRefreshB.complete(
+            setOf(
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-1",
+                    taskId = "task-1",
+                    latestActivitySeq = "107",
+                    latestActivityMessageId = "msg-107",
+                    latestActivityAt = "2026-12-30T08:01:00Z",
+                    replyCount = 6,
+                ),
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-2",
+                    taskId = "task-2",
+                    latestActivitySeq = "200",
+                    latestActivityMessageId = "msg-200",
+                ),
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-2"), store.state.value.unreadConversationIdsFor("srv-1"))
+        assertFalse("task-1" in store.state.value.unreadTaskIdsFor("srv-1"))
+
+        // A genuinely newer reply (seq 109 > 108) advances past the watermark and lights up.
+        store.refresh("srv-1", InboxFetchReason.RealtimeFallback)
+        runCurrent()
+        assertEquals(4, callCount, "refresh C should be suspended in flight")
+        finalRefreshC.complete(
+            setOf(
+                FollowedTaskUnreadEntry(
+                    conversationId = "task-conv-1",
+                    taskId = "task-1",
+                    latestActivitySeq = "109",
+                    latestActivityMessageId = "msg-109",
+                    latestActivityAt = "2026-12-30T08:02:00Z",
+                    replyCount = 7,
+                ),
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-1"), store.state.value.unreadConversationIdsFor("srv-1"))
+        assertEquals(setOf("task-1"), store.state.value.unreadTaskIdsFor("srv-1"))
+    }
+
+    @Test
+    fun concurrentRefreshReadReceiptsAndLateResponsesStayCrashFreeAndMonotonic() = runBlocking {
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val fakeLock = SynchronizedObject()
+        var fetchSeq = 0
+        var srv1PostStressStaleArmed = false
+        var srv1PostStressStaleStarted = 0
+        var srv1PostStressStaleReturned = 0
+        var serveNewerMonotonicSeq = false
+        val resurrectedMonotonic = atomic(false)
+        val staleSeqChoices = listOf("50", "80", "100")
+
+        val dataSource =
+            object : FollowedTaskUnreadDataSource {
+                override suspend fun readUnreadTaskConversationIds(
+                    serverId: ServerId,
+                    fetchReason: InboxFetchReason,
+                ): Set<String> = readUnreadTaskEntries(serverId, fetchReason).mapTo(linkedSetOf()) { it.conversationId }
+
+                override suspend fun readUnreadTaskEntries(
+                    serverId: ServerId,
+                    fetchReason: InboxFetchReason,
+                ): Set<FollowedTaskUnreadEntry> {
+                    val (callIndex, serveNewer, countedPostStressStale) =
+                        synchronized(fakeLock) {
+                            fetchSeq += 1
+                            val postStressStale = serverId.value == "srv-1" && srv1PostStressStaleArmed && !serveNewerMonotonicSeq
+                            if (postStressStale) {
+                                srv1PostStressStaleStarted += 1
+                            }
+                            Triple(fetchSeq, serveNewerMonotonicSeq, postStressStale)
+                        }
+                    if (callIndex % 4 == 0) {
+                        delay(1L)
+                    } else {
+                        yield()
+                    }
+                    val entries = linkedSetOf<FollowedTaskUnreadEntry>()
+                    if (serverId.value == "srv-1") {
+                        val seq = if (serveNewer) "1000" else staleSeqChoices[callIndex % staleSeqChoices.size]
+                        entries +=
+                            FollowedTaskUnreadEntry(
+                                conversationId = "task-conv-monotonic",
+                                taskId = "task-monotonic",
+                                latestActivitySeq = seq,
+                                latestActivityMessageId = "msg-mono-$seq",
+                                latestActivityAt = if (serveNewer) "2026-12-30T09:00:00Z" else "2026-12-30T08:00:00Z",
+                                replyCount = if (serveNewer) 50 else 10,
+                            )
+                    }
+                    val startIndex = (callIndex * 3) % 36
+                    for (offset in 0 until 24) {
+                        val idx = (startIndex + offset) % 36
+                        val prefix = if (serverId.value == "srv-1") "s1" else "s2"
+                        entries +=
+                            FollowedTaskUnreadEntry(
+                                conversationId = "$prefix-task-conv-$idx",
+                                taskId = "$prefix-task-$idx",
+                                latestActivitySeq = "${10 + (callIndex + idx) % 40}",
+                                latestActivityMessageId = "msg-$prefix-$idx-$callIndex",
+                                latestActivityAt = "2026-12-30T08:00:00Z",
+                                replyCount = 2 + (idx % 5),
+                            )
+                    }
+                    if (countedPostStressStale) {
+                        synchronized(fakeLock) {
+                            srv1PostStressStaleReturned += 1
+                        }
+                    }
+                    return entries
+                }
+            }
+
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource = dataSource,
+                scope = storeScope,
+                appForeground = MutableStateFlow(true),
+                realtimeThrottleMillis = 1L,
+            )
+
+        try {
+            store.load("srv-1")
+            store.load("srv-2")
+            var waitedMs = 0
+            while ((!store.state.value.isLoadedFor("srv-1") || !store.state.value.isLoadedFor("srv-2")) && waitedMs < 5_000) {
+                delay(5L)
+                waitedMs += 5
+            }
+            assertTrue(store.state.value.isLoadedFor("srv-1"))
+            assertTrue(store.state.value.isLoadedFor("srv-2"))
+
+            // Establish read watermark at seq 100 before hammering with concurrent refreshes,
+            // out-of-order older read receipts, and late stale responses (<= 100).
+            store.markConversationRead(
+                serverId = "srv-1",
+                conversationId = ChannelId("task-conv-monotonic"),
+                taskId = TaskId("task-monotonic"),
+                maxReadSeq = "100",
+            )
+            assertFalse("task-conv-monotonic" in store.state.value.unreadConversationIdsFor("srv-1"))
+
+            val workers =
+                listOf(
+                    launch(Dispatchers.Default) {
+                        repeat(120) { step ->
+                            when (step % 4) {
+                                0 -> store.refresh("srv-1", InboxFetchReason.Visibility)
+                                1 -> store.refresh("srv-2", InboxFetchReason.Manual)
+                                2 -> store.load("srv-1")
+                                else -> store.requestRealtimeRefresh("srv-1")
+                            }
+                            if (step % 6 == 0) yield()
+                        }
+                    },
+                    launch(Dispatchers.Default) {
+                        repeat(120) { step ->
+                            store.markConversationRead(
+                                serverId = "srv-1",
+                                conversationId = ChannelId("task-conv-monotonic"),
+                                taskId = TaskId("task-monotonic"),
+                                maxReadSeq = (100 + step).toString(),
+                            )
+                            store.applyRealtimeEvent(
+                                eventServerId = "srv-1",
+                                event =
+                                    PerReceiverReadStateChanged(
+                                        serverId = ServerId("srv-1"),
+                                        scopes =
+                                            listOf(
+                                                PerReceiverReadStateScope(
+                                                    scopeId = ChannelId("task-conv-monotonic"),
+                                                    maxReadSeq = 60L,
+                                                    readStateVersion = 1L,
+                                                    unreadCount = 0,
+                                                    markedUnread = false,
+                                                )
+                                            ),
+                                    ),
+                                currentUserId = "user-me",
+                            )
+                            if (
+                                "task-conv-monotonic" in store.state.value.unreadConversationIdsFor("srv-1") ||
+                                    "task-monotonic" in store.state.value.unreadTaskIdsFor("srv-1")
+                            ) {
+                                resurrectedMonotonic.value = true
+                            }
+                            if (step % 5 == 0) yield()
+                        }
+                    },
+                    launch(Dispatchers.Default) {
+                        repeat(120) { step ->
+                            val idx = step % 36
+                            val convId = ChannelId("s1-task-conv-$idx")
+                            val taskId = TaskId("s1-task-$idx")
+                            when (step % 6) {
+                                0 -> store.markConversationRead("srv-1", convId, taskId, maxReadSeq = "${20 + (step % 30)}")
+                                1 -> store.markConversationUnfollowed("srv-1", convId, taskId)
+                                2 -> store.rememberTaskConversationMapping("srv-1", convId, taskId)
+                                3 -> store.applyRealtimeEvent("srv-1", sampleMessageNew(ConversationKind.Task, MessageType.Chat, "user-other", conversationId = convId.value), "user-me")
+                                4 ->
+                                    store.applyRealtimeEvent(
+                                        eventServerId = "srv-1",
+                                        event = TaskDeleted(taskId = taskId, conversationChannelId = if (step % 2 == 0) convId else null),
+                                        currentUserId = "user-me",
+                                    )
+                                else ->
+                                    store.applyRealtimeEvent(
+                                        eventServerId = "srv-1",
+                                        event =
+                                            PerReceiverReadStateChanged(
+                                                serverId = ServerId("srv-1"),
+                                                scopes =
+                                                    listOf(
+                                                        PerReceiverReadStateScope(
+                                                            scopeId = convId,
+                                                            maxReadSeq = 25L,
+                                                            readStateVersion = step.toLong(),
+                                                            unreadCount = if (step % 2 == 0) 0 else 2,
+                                                            markedUnread = false,
+                                                        )
+                                                    ),
+                                            ),
+                                        currentUserId = "user-me",
+                                    )
+                            }
+                            store.taskIdForConversation("srv-1", convId)
+                            if (step % 4 == 0) yield()
+                        }
+                    },
+                    launch(Dispatchers.Default) {
+                        repeat(240) { step ->
+                            val snapshot = store.state.value
+                            if (
+                                "task-conv-monotonic" in snapshot.unreadConversationIdsFor("srv-1") ||
+                                    "task-monotonic" in snapshot.unreadTaskIdsFor("srv-1")
+                            ) {
+                                resurrectedMonotonic.value = true
+                            }
+                            snapshot.unreadConversationIdsFor("srv-2")
+                            snapshot.taskIdForConversation("srv-1", ChannelId("s1-task-conv-${step % 36}"))
+                            if (step % 8 == 0) yield()
+                        }
+                    },
+                    launch(Dispatchers.Default) {
+                        repeat(120) { step ->
+                            val convId = ChannelId("s2-task-conv-${step % 36}")
+                            val taskId = TaskId("s2-task-${step % 36}")
+                            store.rememberTaskConversationMapping("srv-2", convId, taskId)
+                            store.markConversationRead("srv-2", convId, taskId, maxReadSeq = "${15 + (step % 20)}")
+                            store.refresh("srv-2", InboxFetchReason.Visibility)
+                            if (step % 5 == 0) yield()
+                        }
+                    },
+                )
+            workers.joinAll()
+
+            // Deterministically verify a post-stress stale srv-1 fetch completes and applies:
+            // trigger one stale srv-1 refresh, wait for it to return, then trigger a second srv-1
+            // refresh and wait for it to enter readUnreadTaskEntries (which only starts after the
+            // prior srv-1 fetch finished applyFetchedResultLocked under lock).
+            synchronized(fakeLock) { srv1PostStressStaleArmed = true }
+            store.refresh("srv-1", InboxFetchReason.Manual)
+            waitedMs = 0
+            while (synchronized(fakeLock) { srv1PostStressStaleReturned } < 1 && waitedMs < 5_000) {
+                delay(5L)
+                waitedMs += 5
+            }
+            assertTrue(
+                synchronized(fakeLock) { srv1PostStressStaleReturned } >= 1,
+                "post-stress stale srv-1 fetch did not complete",
+            )
+            val startedBeforeBarrier = synchronized(fakeLock) { srv1PostStressStaleStarted }
+            store.refresh("srv-1", InboxFetchReason.Manual)
+            waitedMs = 0
+            while (synchronized(fakeLock) { srv1PostStressStaleStarted } <= startedBeforeBarrier && waitedMs < 5_000) {
+                delay(5L)
+                waitedMs += 5
+            }
+            assertTrue(
+                synchronized(fakeLock) { srv1PostStressStaleStarted } > startedBeforeBarrier,
+                "barrier srv-1 fetch did not start after post-stress stale apply",
+            )
+            assertFalse(
+                resurrectedMonotonic.value,
+                "read watermark regressed or stale late response resurrected task-conv-monotonic during concurrent stress",
+            )
+            assertFalse("task-conv-monotonic" in store.state.value.unreadConversationIdsFor("srv-1"))
+            assertFalse("task-monotonic" in store.state.value.unreadTaskIdsFor("srv-1"))
+
+            // Genuine newer activity (seq 1000 > max read watermark) must still light up cleanly.
+            synchronized(fakeLock) { serveNewerMonotonicSeq = true }
+            store.refresh("srv-1", InboxFetchReason.Manual)
+            waitedMs = 0
+            while ("task-conv-monotonic" !in store.state.value.unreadConversationIdsFor("srv-1") && waitedMs < 5_000) {
+                delay(5L)
+                waitedMs += 5
+            }
+            assertTrue("task-conv-monotonic" in store.state.value.unreadConversationIdsFor("srv-1"))
+            assertTrue("task-monotonic" in store.state.value.unreadTaskIdsFor("srv-1"))
+
+            store.clear()
+            assertFalse(store.state.value.hasUnreadFor("srv-1"))
+            assertFalse(store.state.value.hasUnreadFor("srv-2"))
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
     private fun sampleMessageNew(
         channelKind: ConversationKind,
         messageType: MessageType,
         authorId: String,
         authorKind: MemberKind = MemberKind.Human,
+        conversationId: String = "conv-1",
     ): MessageNew =
         MessageNew(
             message =
                 Message(
                     id = MessageId("msg-$authorId"),
-                    threadId = ThreadId("conv-1"),
-                    channelId = ChannelId("conv-1"),
+                    threadId = ThreadId(conversationId),
+                    channelId = ChannelId(conversationId),
                     author =
                         MemberProfile(
                             id = MemberId(authorId),

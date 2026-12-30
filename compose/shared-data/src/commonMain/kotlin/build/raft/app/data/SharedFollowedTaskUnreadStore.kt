@@ -20,8 +20,11 @@ import build.raft.app.model.ThreadFollowersUpdated
 import build.raft.app.model.mentionsUser
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.showsConversationUnread
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -372,6 +375,7 @@ import kotlinx.coroutines.launch
         }
     }
 
+    private val lock = SynchronizedObject()
     private val mutableState = MutableStateFlow(SharedFollowedTaskUnreadState())
     val state: StateFlow<SharedFollowedTaskUnreadState> = mutableState.asStateFlow()
 
@@ -381,18 +385,26 @@ import kotlinx.coroutines.launch
 
     private val slots = mutableMapOf<String, ServerSlot>()
 
+    private fun Job?.isPendingOrActive(): Boolean = this != null && !isCompleted && !isCancelled
+
     fun load(serverId: String?) {
         val cleanServerId = serverId?.trim()?.takeIf(String::isNotEmpty) ?: return
         afterDropCatchUpScheduler?.cancel(FOLLOWED_TASK_UNREAD_AFTER_DROP_SOURCE, cleanServerId)
-        val slot = slots.getOrPut(cleanServerId) { ServerSlot() }
-        slot.realtimeThrottleJob?.cancel()
-        slot.realtimeThrottleJob = null
-        slot.realtimeCoalescedAsks = 0
-        if (slot.loadJob?.isActive == true) {
-            slot.rereadPendingReason = InboxFetchReason.Initial
-            return
-        }
-        startRead(cleanServerId, slot, InboxFetchReason.Initial)
+        val (jobToCancel, jobToStart) =
+            synchronized(lock) {
+                val slot = slots.getOrPut(cleanServerId) { ServerSlot() }
+                val throttle = slot.realtimeThrottleJob
+                slot.realtimeThrottleJob = null
+                slot.realtimeCoalescedAsks = 0
+                if (slot.loadJob.isPendingOrActive()) {
+                    slot.rereadPendingReason = InboxFetchReason.Initial
+                    throttle to null
+                } else {
+                    throttle to startReadLocked(cleanServerId, slot, InboxFetchReason.Initial)
+                }
+            }
+        jobToCancel?.cancel()
+        jobToStart?.start()
     }
 
     /**
@@ -404,18 +416,22 @@ import kotlinx.coroutines.launch
         val cleanServerId = serverId?.trim()?.takeIf(String::isNotEmpty) ?: return
         val cleanConversationId = conversationId.value.trim().takeIf(String::isNotEmpty) ?: return
         val cleanTaskId = taskId.value.trim().takeIf(String::isNotEmpty) ?: return
-        val slot = slots.getOrPut(cleanServerId) { ServerSlot() }
-        if (slot.knownConversationToTaskId[cleanConversationId] == cleanTaskId) return
-        slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
-        publishServerSlot(cleanServerId, slot)
+        synchronized(lock) {
+            val slot = slots.getOrPut(cleanServerId) { ServerSlot() }
+            if (slot.knownConversationToTaskId[cleanConversationId] == cleanTaskId) return
+            slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
+            publishServerSlotLocked(cleanServerId, slot)
+        }
     }
 
     /** Resolves the canonical task ID for a task conversation channel on [serverId], if known. */
     fun taskIdForConversation(serverId: String?, conversationId: ChannelId): TaskId? {
         val cleanServerId = serverId?.trim()?.takeIf(String::isNotEmpty) ?: return null
         val cleanConversationId = conversationId.value.trim().takeIf(String::isNotEmpty) ?: return null
-        return slots[cleanServerId]?.knownConversationToTaskId?.get(cleanConversationId)?.let(::TaskId)
-            ?: mutableState.value.taskIdForConversation(cleanServerId, conversationId)
+        return synchronized(lock) {
+            slots[cleanServerId]?.knownConversationToTaskId?.get(cleanConversationId)?.let(::TaskId)
+                ?: mutableState.value.taskIdForConversation(cleanServerId, conversationId)
+        }
     }
 
     /** Marks a task conversation read locally: clears its dot at once. */
@@ -485,44 +501,70 @@ import kotlinx.coroutines.launch
         val target = serverId?.trim()?.takeIf(String::isNotEmpty) ?: return
         afterDropCatchUpScheduler?.cancel(FOLLOWED_TASK_UNREAD_AFTER_DROP_SOURCE, target)
         if (!appForeground.value) return
-        val slot = slots.getOrPut(target) { ServerSlot() }
-        slot.realtimeThrottleJob?.cancel()
-        slot.realtimeThrottleJob = null
-        slot.realtimeCoalescedAsks = 0
-        if (slot.loadJob?.isActive == true) {
-            slot.rereadPendingReason = reason
-            return
-        }
-        startRead(target, slot, reason)
+        val (jobToCancel, jobToStart) =
+            synchronized(lock) {
+                val slot = slots.getOrPut(target) { ServerSlot() }
+                val throttle = slot.realtimeThrottleJob
+                slot.realtimeThrottleJob = null
+                slot.realtimeCoalescedAsks = 0
+                if (slot.loadJob.isPendingOrActive()) {
+                    slot.rereadPendingReason = reason
+                    throttle to null
+                } else {
+                    throttle to startReadLocked(target, slot, reason)
+                }
+            }
+        jobToCancel?.cancel()
+        jobToStart?.start()
     }
 
     /** Coalesced refresh for live realtime frames (matching web `FOLLOWED_THREADS_REFRESH_DELAY_MS`). */
     fun requestRealtimeRefresh(serverId: String) {
         val target = serverId.trim().takeIf(String::isNotEmpty) ?: return
         if (!appForeground.value) return
-        val slot = slots.getOrPut(target) { ServerSlot() }
-        slot.realtimeCoalescedAsks = (slot.realtimeCoalescedAsks + 1).coerceAtMost(RaftFetchCoalescedCap)
-        if (slot.loadJob?.isActive == true) {
-            slot.rereadPendingReason = slot.rereadPendingReason ?: InboxFetchReason.RealtimeFallback
-            return
-        }
-        if (slot.realtimeThrottleJob?.isActive == true) return
-        val expectedGeneration = slot.generation
-        slot.realtimeThrottleJob =
-            scope.launch {
-                if (realtimeThrottleMillis > 0L) delay(realtimeThrottleMillis)
-                if (slots[target] !== slot || slot.generation != expectedGeneration || !appForeground.value) {
-                    return@launch
-                }
-                slot.realtimeThrottleJob = null
-                if (slot.loadJob?.isActive == true) {
+        val jobToStart =
+            synchronized(lock) {
+                val slot = slots.getOrPut(target) { ServerSlot() }
+                slot.realtimeCoalescedAsks = (slot.realtimeCoalescedAsks + 1).coerceAtMost(RaftFetchCoalescedCap)
+                if (slot.loadJob.isPendingOrActive()) {
                     slot.rereadPendingReason = slot.rereadPendingReason ?: InboxFetchReason.RealtimeFallback
-                } else {
-                    val coalesced = slot.realtimeCoalescedAsks.coerceAtLeast(1)
-                    slot.realtimeCoalescedAsks = 0
-                    startRead(target, slot, InboxFetchReason.RealtimeFallback, coalesced = coalesced)
+                    return@synchronized null
                 }
+                if (slot.realtimeThrottleJob.isPendingOrActive()) return@synchronized null
+                val expectedGeneration = slot.generation
+                lateinit var throttleJob: Job
+                throttleJob =
+                    scope.launch(start = CoroutineStart.LAZY) {
+                        if (realtimeThrottleMillis > 0L) delay(realtimeThrottleMillis)
+                        val readJob =
+                            synchronized(lock) {
+                                if (
+                                    slots[target] !== slot ||
+                                        slot.generation != expectedGeneration ||
+                                        slot.realtimeThrottleJob !== throttleJob
+                                ) {
+                                    return@synchronized null
+                                }
+                                slot.realtimeThrottleJob = null
+                                if (!appForeground.value) {
+                                    slot.realtimeCoalescedAsks = 0
+                                    return@synchronized null
+                                }
+                                if (slot.loadJob.isPendingOrActive()) {
+                                    slot.rereadPendingReason = slot.rereadPendingReason ?: InboxFetchReason.RealtimeFallback
+                                    null
+                                } else {
+                                    val coalesced = slot.realtimeCoalescedAsks.coerceAtLeast(1)
+                                    slot.realtimeCoalescedAsks = 0
+                                    startReadLocked(target, slot, InboxFetchReason.RealtimeFallback, coalesced = coalesced)
+                                }
+                            }
+                        readJob?.start()
+                    }
+                slot.realtimeThrottleJob = throttleJob
+                throttleJob
             }
+        jobToStart?.start()
     }
 
     /** Applies one guarded server-scoped realtime event to the Tasks unread dot state. */
@@ -600,36 +642,43 @@ import kotlinx.coroutines.launch
 
     fun clear() {
         afterDropCatchUpScheduler?.cancel(FOLLOWED_TASK_UNREAD_AFTER_DROP_SOURCE)
-        slots.values.forEach { slot ->
-            slot.generation += 1L
-            slot.loadJob?.cancel()
-            slot.loadJob = null
-            slot.realtimeThrottleJob?.cancel()
-            slot.realtimeThrottleJob = null
-            slot.realtimeCoalescedAsks = 0
-            slot.rereadPendingReason = null
-            slot.loaded = false
-            slot.unreadEntries.clear()
-            slot.knownConversationToTaskId.clear()
-            slot.readWatermarksByConversation.clear()
-            slot.readWatermarksByTaskId.clear()
-            slot.clearedWithoutWatermarkConversationsDuringFlight.clear()
-            slot.clearedWithoutWatermarkTaskIdsDuringFlight.clear()
-        }
-        slots.clear()
-        mutableState.value = SharedFollowedTaskUnreadState()
+        val jobsToCancel =
+            synchronized(lock) {
+                val jobs = ArrayList<Job>(slots.size * 2)
+                slots.values.forEach { slot ->
+                    slot.generation += 1L
+                    slot.loadJob?.let(jobs::add)
+                    slot.loadJob = null
+                    slot.realtimeThrottleJob?.let(jobs::add)
+                    slot.realtimeThrottleJob = null
+                    slot.realtimeCoalescedAsks = 0
+                    slot.rereadPendingReason = null
+                    slot.loaded = false
+                    slot.unreadEntries.clear()
+                    slot.knownConversationToTaskId.clear()
+                    slot.readWatermarksByConversation.clear()
+                    slot.readWatermarksByTaskId.clear()
+                    slot.clearedWithoutWatermarkConversationsDuringFlight.clear()
+                    slot.clearedWithoutWatermarkTaskIdsDuringFlight.clear()
+                }
+                slots.clear()
+                mutableState.value = SharedFollowedTaskUnreadState()
+                jobs
+            }
+        jobsToCancel.forEach { it.cancel() }
     }
 
     private fun clearConversationWatermark(serverId: String, conversationId: ChannelId) {
         val cleanServerId = serverId.trim().takeIf(String::isNotEmpty) ?: return
         val cleanConversationId = conversationId.value.trim().takeIf(String::isNotEmpty) ?: return
-        val slot = slots[cleanServerId] ?: return
-        slot.mutationGeneration += 1L
-        slot.clearWatermark(cleanConversationId, slot.knownConversationToTaskId[cleanConversationId])
+        synchronized(lock) {
+            val slot = slots[cleanServerId] ?: return
+            slot.mutationGeneration += 1L
+            slot.clearWatermark(cleanConversationId, slot.knownConversationToTaskId[cleanConversationId])
+        }
     }
 
     private fun noteIncomingTaskReply(serverId: String, event: MessageNew) {
-        val slot = slots[serverId] ?: return
         val message = event.message
         val incomingSeq = message.seq?.takeIf { it > 0L }?.toString()
         val incomingMessageId = message.id.value.trim().takeIf(String::isNotEmpty)
@@ -639,31 +688,34 @@ import kotlinx.coroutines.launch
                 message.channelId?.value,
                 message.threadId.value,
             ).map(String::trim).filter(String::isNotEmpty).distinct()
-        candidateIds.forEach { convId ->
-            val watermark =
-                slot.readWatermarksByConversation[convId]
-                    ?: slot.knownConversationToTaskId[convId]?.let(slot.readWatermarksByTaskId::get)
-                    ?: return@forEach
-            val advancesWatermark =
-                when {
-                    watermark.isJoint -> {
-                        val incomingAtMillis = parseRaftTimestampEpochMillisOrNull(message.timestampLabel, localOffsetMinutes = 0)
-                        when {
-                            incomingMessageId != null && watermark.messageId != null && incomingMessageId == watermark.messageId -> false
-                            incomingAtMillis != null && watermark.activityAtMillis != null -> incomingAtMillis > watermark.activityAtMillis
-                            incomingMessageId != null && watermark.messageId != null -> true
-                            else -> !watermark.hasActivityMarkers
+        synchronized(lock) {
+            val slot = slots[serverId] ?: return
+            candidateIds.forEach { convId ->
+                val watermark =
+                    slot.readWatermarksByConversation[convId]
+                        ?: slot.knownConversationToTaskId[convId]?.let(slot.readWatermarksByTaskId::get)
+                        ?: return@forEach
+                val advancesWatermark =
+                    when {
+                        watermark.isJoint -> {
+                            val incomingAtMillis = parseRaftTimestampEpochMillisOrNull(message.timestampLabel, localOffsetMinutes = 0)
+                            when {
+                                incomingMessageId != null && watermark.messageId != null && incomingMessageId == watermark.messageId -> false
+                                incomingAtMillis != null && watermark.activityAtMillis != null -> incomingAtMillis > watermark.activityAtMillis
+                                incomingMessageId != null && watermark.messageId != null -> true
+                                else -> !watermark.hasActivityMarkers
+                            }
                         }
+                        incomingSeq != null && watermark.seq != null && isCanonicalActivitySeq(watermark.seq) ->
+                            compareActivitySeq(incomingSeq, watermark.seq) > 0
+                        incomingMessageId != null && watermark.messageId != null ->
+                            incomingMessageId != watermark.messageId && (incomingSeq == null || watermark.seq == null)
+                        else -> !watermark.hasActivityMarkers
                     }
-                    incomingSeq != null && watermark.seq != null && isCanonicalActivitySeq(watermark.seq) ->
-                        compareActivitySeq(incomingSeq, watermark.seq) > 0
-                    incomingMessageId != null && watermark.messageId != null ->
-                        incomingMessageId != watermark.messageId && (incomingSeq == null || watermark.seq == null)
-                    else -> !watermark.hasActivityMarkers
+                if (advancesWatermark) {
+                    slot.mutationGeneration += 1L
+                    slot.clearWatermark(convId, watermark.taskId)
                 }
-            if (advancesWatermark) {
-                slot.mutationGeneration += 1L
-                slot.clearWatermark(convId, watermark.taskId)
             }
         }
     }
@@ -679,113 +731,117 @@ import kotlinx.coroutines.launch
         val cleanServerId = serverId.trim().takeIf(String::isNotEmpty) ?: return
         val cleanConversationId = conversationId.value.trim().takeIf(String::isNotEmpty) ?: return
         val cleanTaskId = taskId?.value?.trim()?.takeIf(String::isNotEmpty)
-        val slot = slots[cleanServerId] ?: return
-        slot.mutationGeneration += 1L
-        if (cleanTaskId != null) {
-            slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
-        }
-        val resolvedTaskId =
-            cleanTaskId
-                ?: slot.knownConversationToTaskId[cleanConversationId]
-                ?: slot.unreadEntries[cleanConversationId]?.taskId
-        val existingEntry =
-            slot.unreadEntries[cleanConversationId]
-                ?: resolvedTaskId?.let { tid -> slot.unreadEntries.values.firstOrNull { it.taskId == tid } }
-        val previousWatermark =
-            slot.readWatermarksByConversation[cleanConversationId]
-                ?: resolvedTaskId?.let(slot.readWatermarksByTaskId::get)
-        val loadInFlight = slot.loadJob?.isActive == true
-        if (!recordReadWatermark) {
-            slot.clearWatermark(cleanConversationId, resolvedTaskId)
-            if (loadInFlight) {
-                slot.clearedWithoutWatermarkConversationsDuringFlight += cleanConversationId
-                if (resolvedTaskId != null) {
-                    slot.clearedWithoutWatermarkTaskIdsDuringFlight += resolvedTaskId
-                }
+        synchronized(lock) {
+            val slot = slots[cleanServerId] ?: return
+            slot.mutationGeneration += 1L
+            if (cleanTaskId != null) {
+                slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
             }
-        } else {
-            val isRelevantToFollowedTasks =
-                explicitTaskRead ||
-                    cleanTaskId != null ||
-                    existingEntry != null ||
-                    previousWatermark != null ||
-                    cleanConversationId in slot.knownConversationToTaskId ||
-                    loadInFlight
-            if (isRelevantToFollowedTasks) {
-                val isJoint = existingEntry?.isJoint == true || previousWatermark?.isJoint == true
-                val explicitSeq = maxReadSeq?.trim()?.takeIf(::isCanonicalActivitySeq)
-                val entrySeq = existingEntry?.latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
-                val mergedSeq =
-                    if (isJoint) {
-                        null
-                    } else {
-                        maxCanonicalActivitySeq(maxCanonicalActivitySeq(previousWatermark?.seq, entrySeq), explicitSeq)
-                    }
-                val entryAt = existingEntry?.latestActivityAt?.trim()?.takeIf(String::isNotEmpty)
-                val entryAtMillis = entryAt?.let { parseRaftTimestampEpochMillisOrNull(it, localOffsetMinutes = 0) }
-                val (mergedAt, mergedAtMillis) =
-                    if (entryAtMillis != null && (previousWatermark?.activityAtMillis == null || entryAtMillis >= previousWatermark.activityAtMillis)) {
-                        entryAt to entryAtMillis
-                    } else {
-                        (previousWatermark?.activityAt ?: entryAt) to (previousWatermark?.activityAtMillis ?: entryAtMillis)
-                    }
-                val mergedReplyCount =
-                    when {
-                        existingEntry?.replyCount != null && previousWatermark?.replyCount != null ->
-                            maxOf(existingEntry.replyCount, previousWatermark.replyCount)
-                        else -> existingEntry?.replyCount ?: previousWatermark?.replyCount
-                    }
-                val watermark =
-                    ConfirmedReadWatermark(
-                        taskId = resolvedTaskId ?: previousWatermark?.taskId,
-                        seq = mergedSeq,
-                        messageId = existingEntry?.latestActivityMessageId ?: previousWatermark?.messageId,
-                        activityAt = mergedAt,
-                        activityAtMillis = mergedAtMillis,
-                        replyCount = mergedReplyCount,
-                        wasMarkedUnread = if (existingEntry != null) existingEntry.markedUnread else (previousWatermark?.wasMarkedUnread == true),
-                        mutationGeneration = slot.mutationGeneration,
-                        isJoint = isJoint,
-                    )
-                if (watermark.hasActivityMarkers || loadInFlight) {
-                    slot.storeWatermark(cleanConversationId, watermark.taskId, watermark)
-                    if (existingEntry != null && existingEntry.conversationId != cleanConversationId) {
-                        slot.storeWatermark(existingEntry.conversationId, watermark.taskId, watermark)
+            val resolvedTaskId =
+                cleanTaskId
+                    ?: slot.knownConversationToTaskId[cleanConversationId]
+                    ?: slot.unreadEntries[cleanConversationId]?.taskId
+            val existingEntry =
+                slot.unreadEntries[cleanConversationId]
+                    ?: resolvedTaskId?.let { tid -> slot.unreadEntries.values.firstOrNull { it.taskId == tid } }
+            val previousWatermark =
+                slot.readWatermarksByConversation[cleanConversationId]
+                    ?: resolvedTaskId?.let(slot.readWatermarksByTaskId::get)
+            val loadInFlight = slot.loadJob.isPendingOrActive()
+            if (!recordReadWatermark) {
+                slot.clearWatermark(cleanConversationId, resolvedTaskId)
+                if (loadInFlight) {
+                    slot.clearedWithoutWatermarkConversationsDuringFlight += cleanConversationId
+                    if (resolvedTaskId != null) {
+                        slot.clearedWithoutWatermarkTaskIdsDuringFlight += resolvedTaskId
                     }
                 }
-            }
-        }
-        var changed = slot.unreadEntries.remove(cleanConversationId) != null
-        if (resolvedTaskId != null) {
-            val matching = slot.unreadEntries.entries.filter { it.value.taskId == resolvedTaskId }.map { it.key }
-            matching.forEach { key ->
-                if (slot.unreadEntries.remove(key) != null) {
-                    changed = true
+            } else {
+                val isRelevantToFollowedTasks =
+                    explicitTaskRead ||
+                        cleanTaskId != null ||
+                        existingEntry != null ||
+                        previousWatermark != null ||
+                        cleanConversationId in slot.knownConversationToTaskId ||
+                        loadInFlight
+                if (isRelevantToFollowedTasks) {
+                    val isJoint = existingEntry?.isJoint == true || previousWatermark?.isJoint == true
+                    val explicitSeq = maxReadSeq?.trim()?.takeIf(::isCanonicalActivitySeq)
+                    val entrySeq = existingEntry?.latestActivitySeq?.trim()?.takeIf(::isCanonicalActivitySeq)
+                    val mergedSeq =
+                        if (isJoint) {
+                            null
+                        } else {
+                            maxCanonicalActivitySeq(maxCanonicalActivitySeq(previousWatermark?.seq, entrySeq), explicitSeq)
+                        }
+                    val entryAt = existingEntry?.latestActivityAt?.trim()?.takeIf(String::isNotEmpty)
+                    val entryAtMillis = entryAt?.let { parseRaftTimestampEpochMillisOrNull(it, localOffsetMinutes = 0) }
+                    val (mergedAt, mergedAtMillis) =
+                        if (entryAtMillis != null && (previousWatermark?.activityAtMillis == null || entryAtMillis >= previousWatermark.activityAtMillis)) {
+                            entryAt to entryAtMillis
+                        } else {
+                            (previousWatermark?.activityAt ?: entryAt) to (previousWatermark?.activityAtMillis ?: entryAtMillis)
+                        }
+                    val mergedReplyCount =
+                        when {
+                            existingEntry?.replyCount != null && previousWatermark?.replyCount != null ->
+                                maxOf(existingEntry.replyCount, previousWatermark.replyCount)
+                            else -> existingEntry?.replyCount ?: previousWatermark?.replyCount
+                        }
+                    val watermark =
+                        ConfirmedReadWatermark(
+                            taskId = resolvedTaskId ?: previousWatermark?.taskId,
+                            seq = mergedSeq,
+                            messageId = existingEntry?.latestActivityMessageId ?: previousWatermark?.messageId,
+                            activityAt = mergedAt,
+                            activityAtMillis = mergedAtMillis,
+                            replyCount = mergedReplyCount,
+                            wasMarkedUnread = if (existingEntry != null) existingEntry.markedUnread else (previousWatermark?.wasMarkedUnread == true),
+                            mutationGeneration = slot.mutationGeneration,
+                            isJoint = isJoint,
+                        )
+                    if (watermark.hasActivityMarkers || loadInFlight) {
+                        slot.storeWatermark(cleanConversationId, watermark.taskId, watermark)
+                        if (existingEntry != null && existingEntry.conversationId != cleanConversationId) {
+                            slot.storeWatermark(existingEntry.conversationId, watermark.taskId, watermark)
+                        }
+                    }
                 }
             }
-        }
-        if (changed) {
-            publishServerSlot(cleanServerId, slot)
+            var changed = slot.unreadEntries.remove(cleanConversationId) != null
+            if (resolvedTaskId != null) {
+                val matching = slot.unreadEntries.entries.filter { it.value.taskId == resolvedTaskId }.map { it.key }
+                matching.forEach { key ->
+                    if (slot.unreadEntries.remove(key) != null) {
+                        changed = true
+                    }
+                }
+            }
+            if (changed) {
+                publishServerSlotLocked(cleanServerId, slot)
+            }
         }
     }
 
     private fun removeTask(serverId: String, taskId: TaskId): Boolean {
         val cleanServerId = serverId.trim().takeIf(String::isNotEmpty) ?: return false
         val cleanTaskId = taskId.value.trim().takeIf(String::isNotEmpty) ?: return false
-        val slot = slots[cleanServerId] ?: return false
-        slot.mutationGeneration += 1L
-        slot.clearWatermark(null, cleanTaskId)
-        if (slot.loadJob?.isActive == true) {
-            slot.clearedWithoutWatermarkTaskIdsDuringFlight += cleanTaskId
+        return synchronized(lock) {
+            val slot = slots[cleanServerId] ?: return@synchronized false
+            slot.mutationGeneration += 1L
+            slot.clearWatermark(null, cleanTaskId)
+            if (slot.loadJob.isPendingOrActive()) {
+                slot.clearedWithoutWatermarkTaskIdsDuringFlight += cleanTaskId
+            }
+            val matchingEntries = slot.unreadEntries.values.filter { it.taskId == cleanTaskId }
+            if (matchingEntries.isEmpty()) return@synchronized false
+            matchingEntries.forEach { slot.unreadEntries.remove(it.conversationId) }
+            publishServerSlotLocked(cleanServerId, slot)
+            true
         }
-        val matchingEntries = slot.unreadEntries.values.filter { it.taskId == cleanTaskId }
-        if (matchingEntries.isEmpty()) return false
-        matchingEntries.forEach { slot.unreadEntries.remove(it.conversationId) }
-        publishServerSlot(cleanServerId, slot)
-        return true
     }
 
-    private fun publishServerSlot(serverId: String, slot: ServerSlot) {
+    private fun publishServerSlotLocked(serverId: String, slot: ServerSlot) {
         val current = mutableState.value
         val conversationIds = slot.unreadEntries.keys.toSet()
         val taskIds = slot.unreadEntries.values.mapNotNullTo(linkedSetOf()) { it.taskId }
@@ -829,19 +885,111 @@ import kotlinx.coroutines.launch
         return candidateIds.any { convId -> isConversationSeenOpen(serverId, convId) }
     }
 
-    private fun startRead(
+    private fun applyFetchedResultLocked(
+        serverId: String,
+        slot: ServerSlot,
+        fetched: FollowedTaskUnreadFetchResult,
+        fetchMutationGeneration: Long,
+    ) {
+        val isStale = fetched.staleReason != null
+        // `#wg-rbac:#146`: never overwrite already-loaded live task unread dots with an
+        // `X-Raft-Stale` remembered response (avoids resurrecting read task dots while
+        // RisingWave is degraded). On a cold start (`!slot.loaded`), accept best-effort
+        // entries without marking `slot.loaded = true` so recovery refreshes fresh.
+        if (isStale && slot.loaded) return
+        if (!isStale) {
+            slot.loaded = true
+        }
+        val fetchedConversationIds = mutableSetOf<String>()
+        val fetchedTaskIds = mutableSetOf<String>()
+        slot.unreadEntries.clear()
+        fetched.entries.forEach { entry ->
+            val cleanConversationId = entry.conversationId.trim()
+            if (cleanConversationId.isEmpty()) return@forEach
+            val cleanTaskId = entry.taskId?.trim()?.takeIf(String::isNotEmpty)
+            if (cleanTaskId != null) {
+                slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
+            }
+            val effectiveTaskId = cleanTaskId ?: slot.knownConversationToTaskId[cleanConversationId]
+            val clearedWithoutWatermarkInFlight =
+                cleanConversationId in slot.clearedWithoutWatermarkConversationsDuringFlight ||
+                    (effectiveTaskId != null && effectiveTaskId in slot.clearedWithoutWatermarkTaskIdsDuringFlight)
+            if (clearedWithoutWatermarkInFlight) {
+                return@forEach
+            }
+            fetchedConversationIds += cleanConversationId
+            if (effectiveTaskId != null) {
+                fetchedTaskIds += effectiveTaskId
+            }
+            val normalizedEntry =
+                if (effectiveTaskId != entry.taskId) {
+                    entry.copy(conversationId = cleanConversationId, taskId = effectiveTaskId)
+                } else if (cleanConversationId != entry.conversationId) {
+                    entry.copy(conversationId = cleanConversationId)
+                } else {
+                    entry
+                }
+            val watermark =
+                slot.readWatermarksByConversation[cleanConversationId]
+                    ?: effectiveTaskId?.let(slot.readWatermarksByTaskId::get)
+            when {
+                watermark == null ->
+                    slot.unreadEntries[cleanConversationId] = normalizedEntry
+                fetchMutationGeneration < watermark.mutationGeneration -> {
+                    val adopted = watermark.adoptIfMissingMarkers(normalizedEntry, effectiveTaskId)
+                    slot.storeWatermark(cleanConversationId, effectiveTaskId, adopted)
+                }
+                !watermark.hasActivityMarkers || normalizedEntry.hasAdvancedPast(watermark) -> {
+                    slot.clearWatermark(cleanConversationId, effectiveTaskId)
+                    slot.unreadEntries[cleanConversationId] = normalizedEntry
+                }
+                else -> {
+                    if (effectiveTaskId != null && watermark.taskId == null) {
+                        slot.storeWatermark(
+                            cleanConversationId,
+                            effectiveTaskId,
+                            watermark.copy(taskId = effectiveTaskId),
+                        )
+                    }
+                }
+            }
+        }
+        if (!isStale) {
+            val omittedConversations =
+                slot.readWatermarksByConversation.entries
+                    .filter { (convId, wm) ->
+                        fetchMutationGeneration >= wm.mutationGeneration &&
+                            convId !in fetchedConversationIds &&
+                            (wm.taskId == null || wm.taskId !in fetchedTaskIds)
+                    }
+                    .map { it.key }
+            omittedConversations.forEach(slot.readWatermarksByConversation::remove)
+            val omittedTaskIds =
+                slot.readWatermarksByTaskId.entries
+                    .filter { (tId, wm) ->
+                        fetchMutationGeneration >= wm.mutationGeneration &&
+                            tId !in fetchedTaskIds
+                    }
+                    .map { it.key }
+            omittedTaskIds.forEach(slot.readWatermarksByTaskId::remove)
+        }
+        publishServerSlotLocked(serverId, slot)
+    }
+
+    private fun startReadLocked(
         serverId: String,
         slot: ServerSlot,
         reason: InboxFetchReason,
         coalesced: Int = 1,
-    ) {
+    ): Job {
         val requestGeneration = slot.generation
         val fetchMutationGeneration = slot.mutationGeneration
         slot.rereadPendingReason = null
         slot.clearedWithoutWatermarkConversationsDuringFlight.clear()
         slot.clearedWithoutWatermarkTaskIdsDuringFlight.clear()
-        slot.loadJob =
-            scope.launch {
+        lateinit var readJob: Job
+        readJob =
+            scope.launch(start = CoroutineStart.LAZY) {
                 val trigger =
                     if (reason == InboxFetchReason.RealtimeFallback) {
                         InboxRefreshTriggerCount(
@@ -851,123 +999,63 @@ import kotlinx.coroutines.launch
                     } else {
                         null
                     }
-                val fetched =
-                    try {
-                        withInboxFetchReason(reason, trigger) {
-                            dataSource.readUnreadTaskFetchResult(ServerId(serverId), reason)
+                var fetched: FollowedTaskUnreadFetchResult? = null
+                var cancelled = false
+                try {
+                    fetched =
+                        try {
+                            withInboxFetchReason(reason, trigger) {
+                                dataSource.readUnreadTaskFetchResult(ServerId(serverId), reason)
+                            }
+                        } catch (cancellation: CancellationException) {
+                            cancelled = true
+                            throw cancellation
+                        } catch (_: Throwable) {
+                            null
                         }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Throwable) {
-                        null
-                    }
-                if (slots[serverId] !== slot || slot.generation != requestGeneration) {
-                    return@launch
-                }
-                if (fetched != null) {
-                    val isStale = fetched.staleReason != null
-                    // `#wg-rbac:#146`: never overwrite already-loaded live task unread dots with an
-                    // `X-Raft-Stale` remembered response (avoids resurrecting read task dots while
-                    // RisingWave is degraded). On a cold start (`!slot.loaded`), accept best-effort
-                    // entries without marking `slot.loaded = true` so recovery refreshes fresh.
-                    if (!isStale || !slot.loaded) {
-                        if (!isStale) {
-                            slot.loaded = true
-                        }
-                        val fetchedConversationIds = mutableSetOf<String>()
-                        val fetchedTaskIds = mutableSetOf<String>()
-                        slot.unreadEntries.clear()
-                        fetched.entries.forEach { entry ->
-                            val cleanConversationId = entry.conversationId.trim()
-                            if (cleanConversationId.isEmpty()) return@forEach
-                            val cleanTaskId = entry.taskId?.trim()?.takeIf(String::isNotEmpty)
-                            if (cleanTaskId != null) {
-                                slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
+                } finally {
+                    val nextJobToStart: Job? =
+                        synchronized(lock) {
+                            if (slots[serverId] !== slot || slot.generation != requestGeneration || slot.loadJob !== readJob) {
+                                return@synchronized null
                             }
-                            val effectiveTaskId = cleanTaskId ?: slot.knownConversationToTaskId[cleanConversationId]
-                            val clearedWithoutWatermarkInFlight =
-                                cleanConversationId in slot.clearedWithoutWatermarkConversationsDuringFlight ||
-                                    (effectiveTaskId != null && effectiveTaskId in slot.clearedWithoutWatermarkTaskIdsDuringFlight)
-                            if (clearedWithoutWatermarkInFlight) {
-                                return@forEach
+                            if (!cancelled && fetched != null) {
+                                applyFetchedResultLocked(
+                                    serverId = serverId,
+                                    slot = slot,
+                                    fetched = fetched,
+                                    fetchMutationGeneration = fetchMutationGeneration,
+                                )
                             }
-                            fetchedConversationIds += cleanConversationId
-                            if (effectiveTaskId != null) {
-                                fetchedTaskIds += effectiveTaskId
+                            slot.clearedWithoutWatermarkConversationsDuringFlight.clear()
+                            slot.clearedWithoutWatermarkTaskIdsDuringFlight.clear()
+                            slot.loadJob = null
+                            if (cancelled) {
+                                return@synchronized null
                             }
-                            val normalizedEntry =
-                                if (effectiveTaskId != entry.taskId) {
-                                    entry.copy(conversationId = cleanConversationId, taskId = effectiveTaskId)
-                                } else if (cleanConversationId != entry.conversationId) {
-                                    entry.copy(conversationId = cleanConversationId)
-                                } else {
-                                    entry
-                                }
-                            val watermark =
-                                slot.readWatermarksByConversation[cleanConversationId]
-                                    ?: effectiveTaskId?.let(slot.readWatermarksByTaskId::get)
-                            when {
-                                watermark == null ->
-                                    slot.unreadEntries[cleanConversationId] = normalizedEntry
-                                fetchMutationGeneration < watermark.mutationGeneration -> {
-                                    val adopted = watermark.adoptIfMissingMarkers(normalizedEntry, effectiveTaskId)
-                                    slot.storeWatermark(cleanConversationId, effectiveTaskId, adopted)
-                                }
-                                !watermark.hasActivityMarkers || normalizedEntry.hasAdvancedPast(watermark) -> {
-                                    slot.clearWatermark(cleanConversationId, effectiveTaskId)
-                                    slot.unreadEntries[cleanConversationId] = normalizedEntry
-                                }
-                                else -> {
-                                    if (effectiveTaskId != null && watermark.taskId == null) {
-                                        slot.storeWatermark(
-                                            cleanConversationId,
-                                            effectiveTaskId,
-                                            watermark.copy(taskId = effectiveTaskId),
-                                        )
+                            val nextReason = slot.rereadPendingReason
+                            slot.rereadPendingReason = null
+                            if (nextReason != null && appForeground.value) {
+                                val nextCoalesced =
+                                    if (nextReason == InboxFetchReason.RealtimeFallback) {
+                                        val count = slot.realtimeCoalescedAsks.coerceAtLeast(1)
+                                        slot.realtimeCoalescedAsks = 0
+                                        count
+                                    } else {
+                                        slot.realtimeCoalescedAsks = 0
+                                        1
                                     }
-                                }
+                                startReadLocked(serverId, slot, nextReason, coalesced = nextCoalesced)
+                            } else {
+                                slot.realtimeCoalescedAsks = 0
+                                null
                             }
                         }
-                        if (!isStale) {
-                            val omittedConversations =
-                                slot.readWatermarksByConversation.entries
-                                    .filter { (convId, wm) ->
-                                        fetchMutationGeneration >= wm.mutationGeneration &&
-                                            convId !in fetchedConversationIds &&
-                                            (wm.taskId == null || wm.taskId !in fetchedTaskIds)
-                                    }
-                                    .map { it.key }
-                            omittedConversations.forEach(slot.readWatermarksByConversation::remove)
-                            val omittedTaskIds =
-                                slot.readWatermarksByTaskId.entries
-                                    .filter { (tId, wm) ->
-                                        fetchMutationGeneration >= wm.mutationGeneration &&
-                                            tId !in fetchedTaskIds
-                                    }
-                                    .map { it.key }
-                            omittedTaskIds.forEach(slot.readWatermarksByTaskId::remove)
-                        }
-                        publishServerSlot(serverId, slot)
-                    }
-                }
-                slot.clearedWithoutWatermarkConversationsDuringFlight.clear()
-                slot.clearedWithoutWatermarkTaskIdsDuringFlight.clear()
-                slot.loadJob = null
-                val nextReason = slot.rereadPendingReason
-                slot.rereadPendingReason = null
-                if (nextReason != null && slots[serverId] === slot && appForeground.value) {
-                    val nextCoalesced =
-                        if (nextReason == InboxFetchReason.RealtimeFallback) {
-                            val count = slot.realtimeCoalescedAsks.coerceAtLeast(1)
-                            slot.realtimeCoalescedAsks = 0
-                            count
-                        } else {
-                            slot.realtimeCoalescedAsks = 0
-                            1
-                        }
-                    startRead(serverId, slot, nextReason, coalesced = nextCoalesced)
+                    nextJobToStart?.start()
                 }
             }
+        slot.loadJob = readJob
+        return readJob
     }
 
     private fun FollowedTaskUnreadEntry.hasAdvancedPast(watermark: ConfirmedReadWatermark): Boolean {
