@@ -346,6 +346,19 @@ private fun rememberArtifactCompactTierCopy(
  * the newest Artifact; tapping expands the older ones in-place between the `"Hide the other N
  * Artifacts"` button and the newest Artifact.
  */
+/**
+ * Whether the `"N more Artifacts updated"` / `"Hide the other N Artifacts"` summary line runs a
+ * vertical tree-guide bar past itself (web `ActivityArtifactTiers.tsx`): only when the newest
+ * Artifact below is guided AND (collapsed OR every expanded older Artifact above it is guided), so
+ * mixed unlinked/linked expansions never draw a split or dangling bar.
+ */
+internal fun activityArtifactMorePassesGuide(
+    hiddenCount: Int,
+    expanded: Boolean,
+    newestGuided: Boolean,
+    olderAllGuided: Boolean,
+): Boolean = hiddenCount > 0 && newestGuided && (!expanded || olderAllGuided)
+
 @Composable
 internal fun ActivityArtifactTiers(
     artifacts: List<InboxItem>,
@@ -383,10 +396,15 @@ internal fun ActivityArtifactTiers(
                 allowGuide && (art.activityObject?.objectId?.let { it in linkedIds } == true)
             }
         }
-    val anyGuided = guidedFlags.any { it }
     val newestGuided = guidedFlags.lastOrNull() == true
-    val firstGuidedIndex = guidedFlags.indexOfFirst { it }
-    val lastGuidedIndex = guidedFlags.indexOfLast { it }
+    val olderAllGuided = older.isNotEmpty() && guidedFlags.dropLast(1).all { it }
+    val morePassGuide =
+        activityArtifactMorePassesGuide(
+            hiddenCount = hiddenCount,
+            expanded = expanded,
+            newestGuided = newestGuided,
+            olderAllGuided = olderAllGuided,
+        )
     val moreLabel =
         if (hiddenCount == 0) {
             null
@@ -412,9 +430,6 @@ internal fun ActivityArtifactTiers(
                 .testTag(ActivityArtifactTiersTag),
     ) {
         if (moreLabel != null) {
-            // When the newest Artifact below has a guide (or expanded older items have one), align
-            // the summary line with guided Artifacts and run the vertical guide straight past it.
-            val morePassGuide = anyGuided && (expanded || newestGuided)
             val toggleModifier =
                 Modifier
                     .fillMaxWidth()
@@ -464,11 +479,18 @@ internal fun ActivityArtifactTiers(
         shownList.forEachIndexed { index, art ->
             val isGuided = guidedFlags[index]
             val isNewest = index == shownList.lastIndex
+            val startsFresh =
+                if (index == 0) {
+                    !guideStartsFromReplies && !morePassGuide
+                } else {
+                    !guidedFlags[index - 1]
+                }
+            val endsRun = index == shownList.lastIndex || !guidedFlags[index + 1]
             ActivityArtifactTierRow(
                 item = art,
                 guided = isGuided,
-                isFirstGuided = isGuided && !guideStartsFromReplies && moreLabel == null && index == firstGuidedIndex,
-                isLastGuided = isGuided && index == lastGuidedIndex,
+                isFirstGuided = isGuided && startsFresh,
+                isLastGuided = isGuided && endsRun,
                 parentSender = parentSender,
                 selected = selectedArtifactKey != null && selectedArtifactKey == art.key,
                 senderProfiles = senderProfiles,

@@ -27,7 +27,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import build.raft.app.agents.agentLoungeTitle
 import build.raft.app.data.ActivityArtifactHomeMetadata
 import build.raft.app.data.ActivityGroupedEntry
 import build.raft.app.data.InboxFilter
@@ -67,8 +66,6 @@ internal const val ActivityArtifactHomeRowTag = "inbox-artifact-home-row"
  */
 internal fun ActivityArtifactHomeMetadata.toSyntheticConversationItem(
     sortAt: String,
-    unreadCount: Int,
-    hasMention: Boolean,
 ): InboxItem {
     val isDm = kind == "dm"
     val cleanLabel = (if (isDm) peerDisplayName ?: label else label).orEmpty().ifBlank { channelId }
@@ -78,8 +75,8 @@ internal fun ActivityArtifactHomeMetadata.toSyntheticConversationItem(
         channelId = ChannelId(channelId),
         channelName = cleanLabel,
         channelKind = if (isDm) ConversationKind.DirectMessage else ConversationKind.Channel,
-        unreadCount = unreadCount.coerceAtLeast(0),
-        hasMention = hasMention,
+        unreadCount = 0,
+        hasMention = false,
         lastMessageAt = sortAt,
         latestActivityAt = sortAt,
         loungeAgent = if (isDm) null else loungeAgent,
@@ -120,12 +117,12 @@ internal fun ActivityArtifactHomeRow(
     swipeOpenSide: ActivitySwipeSide? = null,
     onSwipeOpenChange: (ActivitySwipeSide?) -> Unit = {},
     onSwipeOpenRowPlaced: ((androidx.compose.ui.layout.LayoutCoordinates) -> Unit)? = null,
-    swipeStateKey: Any = entry.key,
+    swipeStateKey: String = entry.key,
     exiting: Boolean = false,
     onExitCollapsed: () -> Unit = {},
     onInFlightExitDisposed: () -> Unit = {},
     onSwipeDoneStart: (() -> Boolean)? = null,
-    layout: ActivityRowLayout = ActivityRowLayout.phone(),
+    layout: ActivityRowLayout = activityRowLayout,
     dated: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -150,11 +147,15 @@ internal fun ActivityArtifactHomeRow(
             if (serverLounge != null || contextLounge != null) {
                 val resolvedAgentId = serverLounge?.id?.takeIf { it.isNotBlank() } ?: contextLounge?.agentId.orEmpty()
                 val resolvedName =
-                    resolvedAgentId.takeIf { it.isNotEmpty() }?.let { id ->
-                        context.liveAgentNamesById[id] ?: senderProfiles[id]?.displayName
+                    serverLounge?.resolveLiveDisplayName { id ->
+                        loungeAgentDisplayName(context.liveAgentNamesById[id])
+                            ?: loungeAgentDisplayName(senderProfiles[id]?.displayName)
                     }
-                        ?: contextLounge?.agentName?.takeIf { it.isNotBlank() }
-                        ?: serverLounge?.loungeAgentDisplayName()
+                        ?: resolvedAgentId.takeIf { it.isNotEmpty() }?.let { id ->
+                            loungeAgentDisplayName(context.liveAgentNamesById[id])
+                                ?: loungeAgentDisplayName(senderProfiles[id]?.displayName)
+                        }
+                        ?: contextLounge?.agentName?.let(::loungeAgentDisplayName)
                 val resolvedAvatar =
                     resolvedAgentId.takeIf { it.isNotEmpty() }?.let { context.liveAgentAvatarsById[it] }
                         ?: contextLounge?.avatarWireValue
@@ -170,7 +171,7 @@ internal fun ActivityArtifactHomeRow(
             null
         }
     val loungeTitle = loungeModel?.let { agentLoungeTitle(it.agentName) }
-    val fallbackTitle = stringResource(Res.string.inbox_fallback_conversation)
+    val fallbackTitle = stringResource(Res.string.activity_fallback_conversation_update)
     val titleLabel =
         if (isDm) {
             dmPeer?.displayName?.takeIf { it.isNotBlank() }
@@ -185,12 +186,8 @@ internal fun ActivityArtifactHomeRow(
         }
     val channelSymbol = if (!isDm) context.channelSymbolsByChannelId[home.channelId] ?: "#" else "#"
     val syntheticItem =
-        remember(home, entry.sortAt, unreadCount, hasMention) {
-            home.toSyntheticConversationItem(
-                sortAt = entry.sortAt,
-                unreadCount = unreadCount,
-                hasMention = hasMention,
-            )
+        remember(home, entry.sortAt) {
+            home.toSyntheticConversationItem(sortAt = entry.sortAt)
         }
     val leadingModel =
         remember(isDm, dmPeer, loungeModel, channelSymbol, strong, showMentionMarker, unreadCount) {
@@ -240,7 +237,7 @@ internal fun ActivityArtifactHomeRow(
         )
     val doneButtonBox = RaftTheme.controls.let { if (it.rowHeight != null) it.barButtonSize else ActivityRowDoneButtonBox }
     val doneRoom = doneButton?.let { doneButtonBox + it.gap } ?: 0.dp
-    val openLabel = stringResource(Res.string.activity_row_open)
+    val openLabel = stringResource(Res.string.common_open)
     val swipeButtons = activitySwipeButtons(doneEnabled = true, endActions = emptyList())
 
     ActivitySwipeActionsBox(

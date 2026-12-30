@@ -347,6 +347,8 @@ internal data class ActivityPendingSwipeDone(
     val wasUnreadAtClick: Boolean = item.unreadCount > 0,
     /** Companion Artifacts grouped under [item] (`activity_artifact_tree_v0`): hidden and committed together. */
     val companionArtifacts: List<InboxItem> = emptyList(),
+    /** Snapshot of `doneFrontierSeq` for all Artifacts belonging to [item] at Done-click time. */
+    val knownArtifactFrontiers: Map<String, String> = emptyMap(),
 )
 
 /** One step of [ActivitySwipeDoneUndoState]: the next state, and the waiting row to commit now, if any. */
@@ -386,6 +388,7 @@ internal data class ActivitySwipeDoneUndoState(
         listOwnerServerId: String? = null,
         clickedAtMillis: Long = 0L,
         companionArtifacts: List<InboxItem> = emptyList(),
+        knownArtifactFrontiers: Map<String, String> = emptyMap(),
     ): ActivitySwipeDoneTransition {
         if (pending?.item?.key == item.key) return ActivitySwipeDoneTransition(this, commit = null)
         return ActivitySwipeDoneTransition(
@@ -400,6 +403,7 @@ internal data class ActivitySwipeDoneUndoState(
                         clickedAtMillis = clickedAtMillis,
                         wasUnreadAtClick = item.unreadCount > 0,
                         companionArtifacts = companionArtifacts,
+                        knownArtifactFrontiers = knownArtifactFrontiers,
                     ),
                 nextToken = nextToken + 1,
             ),
@@ -462,24 +466,57 @@ internal data class ActivitySwipeDoneUndoState(
     fun nextSentDoneExpiryMillis(): Long? = sentDone.values.minOfOrNull { it.sentAtMillis + ActivitySentDoneHoldMillis }
 }
 
+/** Snapshots `doneFrontierSeq` for all Artifacts belonging to [parent] present in [storeItems]. */
+internal fun activityKnownArtifactFrontiersForParent(
+    parent: InboxItem,
+    storeItems: List<InboxItem>,
+): Map<String, String> {
+    val parentKind = parent.kind
+    if (parentKind != InboxItemKind.Channel && parentKind != InboxItemKind.DirectMessage && parentKind != InboxItemKind.Thread) {
+        return emptyMap()
+    }
+    val parentChannelId = parent.channelId.value
+    val parentThreadId = (parent.threadChannelId ?: parent.channelId).value
+    val result = HashMap<String, String>()
+    for (candidate in storeItems) {
+        if (candidate.kind != InboxItemKind.Object) continue
+        val obj = candidate.activityObject ?: continue
+        if (obj.objectKind != "artifact") continue
+        val belongs =
+            when (parentKind) {
+                InboxItemKind.Thread -> obj.homeThreadChannelId == parentThreadId
+                InboxItemKind.Channel -> obj.homeKind == "channel" && obj.homeChannelId == parentChannelId && obj.homeThreadChannelId == null
+                InboxItemKind.DirectMessage -> obj.homeKind == "dm" && obj.homeChannelId == parentChannelId && obj.homeThreadChannelId == null
+                else -> false
+            }
+        if (belongs) result[candidate.key] = obj.doneFrontierSeq
+    }
+    return result
+}
+
 /**
  * `activity_artifact_tree_v0` (Kirby rule #6, `slock#20319` `useActivitySwipeActions.ts`):
  * returns true when an attached Artifact's `doneFrontierSeq` advanced, or a brand-new unread
  * Artifact belonging to [pending]'s conversation arrived during the 8s Undo window (ignoring
- * independently pinned Artifacts on `All`), so the pending Done must be called off.
+ * independently pinned Artifacts on `All`, muted home channels, unfollowed threads, and whenever
+ * `activity_artifact_tree_v0` is OFF), so the pending Done must be called off.
  */
 internal fun activitySwipeDoneHasNewArtifactNews(
     pending: ActivityPendingSwipeDone,
     storeItems: List<InboxItem>,
     pinnedKeys: Set<String>,
     onAll: Boolean,
+    enabled: Boolean = true,
+    mutedChannelIds: Set<String> = emptySet(),
 ): Boolean {
+    if (!enabled) return false
     if (pending.action != ActivitySwipeDeferredAction.Done) return false
     val parent = pending.item
     val parentKind = parent.kind
     if (parentKind != InboxItemKind.Channel && parentKind != InboxItemKind.DirectMessage && parentKind != InboxItemKind.Thread) {
         return false
     }
+    if (parentKind == InboxItemKind.Thread && parent.isFollowing == false) return false
     val parentChannelId = parent.channelId.value
     val parentThreadId = (parent.threadChannelId ?: parent.channelId).value
     val baselineByKey = pending.companionArtifacts.associateBy(InboxItem::key)
@@ -487,12 +524,21 @@ internal fun activitySwipeDoneHasNewArtifactNews(
         if (candidate.kind != InboxItemKind.Object) continue
         val obj = candidate.activityObject ?: continue
         if (obj.objectKind != "artifact") continue
+        if (obj.homeChannelId != null && obj.homeChannelId in mutedChannelIds) continue
         if (onAll && candidate.key in pinnedKeys) continue
         val baseline = baselineByKey[candidate.key]
         if (baseline != null) {
             val baseSeq = baseline.activityObject?.doneFrontierSeq.orEmpty()
             val curSeq = obj.doneFrontierSeq
             if (curSeq.isNotBlank() && baseSeq.isNotBlank() && curSeq != baseSeq) {
+                return true
+            }
+            continue
+        }
+        val knownSeq = pending.knownArtifactFrontiers[candidate.key]
+        if (knownSeq != null) {
+            val curSeq = obj.doneFrontierSeq
+            if (curSeq.isNotBlank() && knownSeq.isNotBlank() && curSeq != knownSeq) {
                 return true
             }
             continue
@@ -991,6 +1037,8 @@ internal data class ActivityPendingRowExit(
     val listOwnerUserId: String? = null,
     val listOwnerServerId: String? = null,
     val clickedAtMillis: Long? = null,
+    /** Captured companion Artifacts for Done exits so pinned-row exit animations never drop them. */
+    val companionArtifacts: List<InboxItem> = emptyList(),
 )
 
 /**
@@ -1017,6 +1065,16 @@ internal data class ActivityRowExitState(
         return ownerIdentity == null || pending.ownerIdentity == null || pending.ownerIdentity == ownerIdentity
     }
 
+    /** Companion Artifact keys currently hidden alongside an exiting Done row. */
+    fun exitingCompanionKeys(): Set<String> {
+        if (exitingByKey.isEmpty()) return emptySet()
+        return buildSet {
+            exitingByKey.values.forEach { pending ->
+                pending.companionArtifacts.forEach { add(it.key) }
+            }
+        }
+    }
+
     fun start(
         item: InboxItem,
         actionId: String,
@@ -1025,6 +1083,7 @@ internal data class ActivityRowExitState(
         listOwnerUserId: String? = null,
         listOwnerServerId: String? = null,
         clickedAtMillis: Long? = null,
+        companionArtifacts: List<InboxItem> = emptyList(),
     ): ActivityRowExitState =
         if (item.key in exitingByKey) {
             this
@@ -1041,6 +1100,7 @@ internal data class ActivityRowExitState(
                                 listOwnerUserId = listOwnerUserId,
                                 listOwnerServerId = listOwnerServerId,
                                 clickedAtMillis = clickedAtMillis,
+                                companionArtifacts = companionArtifacts,
                             )),
             )
         }

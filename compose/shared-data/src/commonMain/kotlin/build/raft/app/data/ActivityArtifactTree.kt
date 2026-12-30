@@ -62,14 +62,15 @@ internal fun parseWireLatestMessageArtifactIds(raw: List<String>?): List<String>
 @OptIn(RaftCoreInternalApi::class)
 fun extractLatestMessageArtifactIds(
     content: String?,
-    appHosts: Collection<String> = DefaultActivityArtifactAppHosts,
+    appHosts: Collection<String>? = null,
 ): List<String> {
     if (content.isNullOrBlank()) return emptyList()
     val hosts =
-        if (appHosts.isEmpty()) {
-            DefaultActivityArtifactAppHosts
+        if (appHosts != null) {
+            appHosts.ifEmpty { DefaultActivityArtifactAppHosts }
         } else {
-            appHosts
+            val live = RaftClientConfigAppHosts.current
+            if (live.isEmpty()) DefaultActivityArtifactAppHosts else live + DefaultActivityArtifactAppHosts
         }
     val visible = raftMessageVisibleLinks(content)
     if (visible.isEmpty()) return emptyList()

@@ -184,7 +184,7 @@ class ActivityArtifactTreeUiTest {
         // Expand reveals older cross-day Artifact above newest, with short date ("Jun 30") at rest.
         onNodeWithTag(ActivityArtifactTiersMoreTag, useUnmergedTree = true).performClick()
         waitForIdle()
-        onNodeWithText("Hide the other Artifact", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Hide the other 1 Artifact", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithTag("activity-artifact-tier-pt_older", useUnmergedTree = true).assertIsDisplayed()
         val times = onAllNodesWithTag(ActivityArtifactTierTimeTag, useUnmergedTree = true)
         times.assertCountEquals(2)

@@ -1,9 +1,11 @@
 package build.raft.app
 
 import build.raft.app.data.ACTIVITY_ARTIFACT_TREE_FEATURE_FLAG_KEY
+import build.raft.app.data.ActivityArtifactHomeMetadata
 import build.raft.app.data.ActivityGroupedEntry
 import build.raft.app.data.ActivityObjectRow
 import build.raft.app.data.InboxItem
+import build.raft.app.data.RaftClientConfigAppHosts
 import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS
@@ -192,7 +194,7 @@ class ActivityArtifactTreeTest {
     }
 
     @Test
-    fun extractLatestMessageArtifactIdsDedupesAndSkipsCodeSpans() {
+    fun extractLatestMessageArtifactIdsDedupesSkipsCodeSpansAndUsesClientConfigHosts() {
         val body =
             """
             Check https://app.raft.build/artifacts/pt_11111111-1111-1111-1111-111111111111 and
@@ -210,6 +212,20 @@ class ActivityArtifactTreeTest {
         )
         assertEquals(emptyList(), extractLatestMessageArtifactIds(null))
         assertEquals(emptyList(), extractLatestMessageArtifactIds("plain message without links"))
+
+        // Default merges RaftClientConfigAppHosts.current so staging / custom hosts resolve live.
+        val previousHosts = RaftClientConfigAppHosts.current
+        try {
+            RaftClientConfigAppHosts.publish(listOf("app-staging.raft.build"))
+            assertEquals(
+                listOf("pt_55555555-5555-5555-5555-555555555555"),
+                extractLatestMessageArtifactIds(
+                    "See https://app-staging.raft.build/artifacts/pt_55555555-5555-5555-5555-555555555555",
+                ),
+            )
+        } finally {
+            RaftClientConfigAppHosts.publish(previousHosts)
+        }
     }
 
     @OptIn(RaftCoreInternalApi::class)
@@ -452,13 +468,19 @@ class ActivityArtifactTreeTest {
     }
 
     @Test
-    fun replyAndArtifactBudgetMatchesKirbyThreeLineRule() {
-        assertEquals(ActivityReplyAndArtifactBudget(maxReplies = 2, hideReplyMoreLine = false), activityReplyAndArtifactBudget(3, 0))
+    fun replyAndArtifactBudgetAndGuideContinuityMatchKirbyRules() {
+        assertEquals(ActivityReplyArtifactBudget(maxReplies = 2, hideReplyMoreLine = false), activityReplyAndArtifactBudget(3, 0))
         // Kirby #7: 2 replies + 1 Artifact shows both replies + 1 Artifact (no "1 earlier reply").
-        assertEquals(ActivityReplyAndArtifactBudget(maxReplies = 2, hideReplyMoreLine = false), activityReplyAndArtifactBudget(2, 1))
-        assertEquals(ActivityReplyAndArtifactBudget(maxReplies = 2, hideReplyMoreLine = false), activityReplyAndArtifactBudget(1, 1))
-        assertEquals(ActivityReplyAndArtifactBudget(maxReplies = 1, hideReplyMoreLine = false), activityReplyAndArtifactBudget(3, 1))
-        assertEquals(ActivityReplyAndArtifactBudget(maxReplies = 1, hideReplyMoreLine = true), activityReplyAndArtifactBudget(3, 2))
+        assertEquals(ActivityReplyArtifactBudget(maxReplies = 2, hideReplyMoreLine = false), activityReplyAndArtifactBudget(2, 1))
+        assertEquals(ActivityReplyArtifactBudget(maxReplies = 2, hideReplyMoreLine = false), activityReplyAndArtifactBudget(1, 1))
+        assertEquals(ActivityReplyArtifactBudget(maxReplies = 1, hideReplyMoreLine = false), activityReplyAndArtifactBudget(3, 1))
+        assertEquals(ActivityReplyArtifactBudget(maxReplies = 1, hideReplyMoreLine = true), activityReplyAndArtifactBudget(3, 2))
+
+        // Tree guide vertical pass on "N more / Hide" never splits or dangles across mixed rows.
+        assertTrue(activityArtifactMorePassesGuide(hiddenCount = 1, expanded = false, newestGuided = true, olderAllGuided = false))
+        assertFalse(activityArtifactMorePassesGuide(hiddenCount = 1, expanded = false, newestGuided = false, olderAllGuided = true))
+        assertFalse(activityArtifactMorePassesGuide(hiddenCount = 1, expanded = true, newestGuided = true, olderAllGuided = false))
+        assertTrue(activityArtifactMorePassesGuide(hiddenCount = 1, expanded = true, newestGuided = true, olderAllGuided = true))
     }
 
     @Test
@@ -517,17 +539,84 @@ class ActivityArtifactTreeTest {
         assertFalse(activitySwipeDoneHasNewArtifactNews(pending, listOf(newPinnedArt), pinnedKeys = setOf(newPinnedArt.key), onAll = true))
         assertTrue(activitySwipeDoneHasNewArtifactNews(pending, listOf(newPinnedArt), pinnedKeys = setOf(newPinnedArt.key), onAll = false))
 
+        // Flag OFF, muted channel, and unfollowed thread never cancel Done for standalone unread Artifacts.
+        val standaloneUnread = artifactRow("pt_standalone", homeKind = "dm", homeChannelId = "dm-1", doneFrontierSeq = "5", unreadCount = 1)
+        val pendingNoCompanions = ActivityPendingSwipeDone(item = dm, action = ActivitySwipeDeferredAction.Done, token = 2L)
+        assertFalse(
+            activitySwipeDoneHasNewArtifactNews(
+                pending = pendingNoCompanions,
+                storeItems = listOf(standaloneUnread),
+                pinnedKeys = emptySet(),
+                onAll = true,
+                enabled = false,
+            ),
+        )
+        assertFalse(
+            activitySwipeDoneHasNewArtifactNews(
+                pending = pendingNoCompanions,
+                storeItems = listOf(standaloneUnread),
+                pinnedKeys = emptySet(),
+                onAll = true,
+                enabled = true,
+                mutedChannelIds = setOf("dm-1"),
+            ),
+        )
+        val unfollowedThread = threadRow("t-unfollowed", parentChannelId = "c1", isFollowing = false)
+        val unfollowedThreadArt = artifactRow("pt_t", homeKind = "channel", homeChannelId = "c1", homeThreadChannelId = "t-unfollowed", unreadCount = 1)
+        assertFalse(
+            activitySwipeDoneHasNewArtifactNews(
+                pending = ActivityPendingSwipeDone(item = unfollowedThread, action = ActivitySwipeDeferredAction.Done, token = 3L),
+                storeItems = listOf(unfollowedThreadArt),
+                pinnedKeys = emptySet(),
+                onAll = true,
+                enabled = true,
+            ),
+        )
+        // Pre-existing Artifact snapshotted in knownArtifactFrontiers does not cancel Done unless its frontier changes.
+        val pendingWithSnapshot =
+            pendingNoCompanions.copy(
+                knownArtifactFrontiers = activityKnownArtifactFrontiersForParent(dm, listOf(standaloneUnread)),
+            )
+        assertFalse(activitySwipeDoneHasNewArtifactNews(pendingWithSnapshot, listOf(standaloneUnread), pinnedKeys = emptySet(), onAll = true))
+
+        // Pinned conversation Done exit preserves captured companion Artifacts across the exit animation.
+        val exitState =
+            ActivityRowExitState().start(
+                item = dm,
+                actionId = "done",
+                companionArtifacts = listOf(existingArt),
+            )
+        assertEquals(setOf(existingArt.key), exitState.exitingCompanionKeys())
+        val (_, completedExit) = exitState.complete(dm.key)
+        assertEquals(listOf(existingArt), completedExit?.companionArtifacts)
+
+        // Synthetic ArtifactHome item keeps unreadCount = 0 / hasMention = false; header menu toggle-read follows companions.
+        val homeMeta = ActivityArtifactHomeMetadata(kind = "dm", channelId = "dm-1", label = "@Milo", peerDisplayName = "Milo", loungeAgent = null)
+        val synthetic = homeMeta.toSyntheticConversationItem("2026-07-01T10:05:00.000Z")
+        assertEquals(0, synthetic.unreadCount)
+        assertFalse(synthetic.hasMention)
+        val homeEntry = ActivityGroupedEntry.ArtifactHome(key = "artifact-home:dm:dm-1", home = homeMeta, artifacts = listOf(newPinnedArt), sortAt = "2026-07-01T10:05:00.000Z")
+        assertEquals(
+            "dm:dm-1",
+            activityExternalSelectedItemKey(
+                items = emptyList(),
+                externalSelectedThreadId = "dm-1",
+                externalSelectedArtifactId = null,
+                artifactHomeEntries = listOf(homeEntry),
+            ),
+        )
+
         // Child Artifact menu omits Done; ArtifactHome menu offers Mark as read only when unread (never Mark as unread).
         val childMenu = activityContextMenuActionIds(existingArt, hideDone = true)
         assertFalse("done" in childMenu)
 
-        val readHomeMenu = activityContextMenuActionIds(dm, mutedByChannelId = mapOf("dm-1" to false), activityPinsEnabled = true, headerOnlyArtifactHome = true)
+        val readHomeMenu = activityContextMenuActionIds(synthetic, mutedByChannelId = mapOf("dm-1" to false), activityPinsEnabled = true, headerOnlyArtifactHome = true, hasUnreadAttachedArtifacts = false)
         assertFalse("toggle-read" in readHomeMenu)
         assertTrue("done" in readHomeMenu)
         assertTrue("pin-activity" in readHomeMenu)
         assertTrue("mute-activity" in readHomeMenu)
 
-        val unreadHomeMenu = activityContextMenuActionIds(dm.copy(unreadCount = 1), headerOnlyArtifactHome = true)
+        val unreadHomeMenu = activityContextMenuActionIds(synthetic, headerOnlyArtifactHome = true, hasUnreadAttachedArtifacts = true)
         assertTrue("toggle-read" in unreadHomeMenu)
 
         // Read conversation with unread attached Artifact swipes right to Read.

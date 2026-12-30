@@ -248,7 +248,6 @@ internal fun buildActivityReplyTierText(
     }
 
 /**
-/**
  * Shared 3-line budget for replies + Artifacts under a channel/DM row (`raft-design#1747` / `#533`):
  * - 0 Artifacts: up to 2 replies + optional "N earlier replies"
  * - 1 Artifact + <= 2 replies: 2 replies + 1 Artifact (no "1 earlier reply" line!)

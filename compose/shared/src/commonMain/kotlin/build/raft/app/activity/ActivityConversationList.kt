@@ -1682,6 +1682,8 @@ internal fun ActivityConversationListRow(
     /** Server sender profiles & joint channel ids for rendering attached Artifact actors. */
     artifactSenderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
     artifactJointChannelIds: Set<String> = emptySet(),
+    /** Suppresses `@` badge from attached Artifacts on the Mentions filter (matching web `InboxRow.tsx`). */
+    suppressAttachedMentionMarker: Boolean = false,
     onOpenArtifact: ((InboxItem) -> Unit)? = null,
     onOpenArtifactMenu: ((InboxItem, RaftPopoverAnchor) -> Unit)? = null,
 ) {
@@ -1692,7 +1694,7 @@ internal fun ActivityConversationListRow(
     val attachedArtifactUnread = remember(attachedArtifacts) { attachedArtifacts.sumOf { it.unreadCount.coerceAtLeast(0) } }
     val attachedArtifactMention = remember(attachedArtifacts) { attachedArtifacts.any { it.hasMention && it.unreadCount > 0 } }
     val effectiveModel =
-        remember(model, attachedArtifactUnread, attachedArtifactMention) {
+        remember(model, attachedArtifactUnread, attachedArtifactMention, suppressAttachedMentionMarker) {
             if (attachedArtifactUnread <= 0 && !attachedArtifactMention) {
                 model
             } else {
@@ -1701,7 +1703,9 @@ internal fun ActivityConversationListRow(
                     strong = (combinedUnread > 0 || model.showMarkedUnreadDot) && !model.muted,
                     unreadCount = combinedUnread,
                     showUnreadCount = !model.muted && combinedUnread > 0,
-                    showMentionMarker = model.showMentionMarker || (attachedArtifactMention && combinedUnread > 0),
+                    showMentionMarker =
+                        model.showMentionMarker ||
+                            (!suppressAttachedMentionMarker && attachedArtifactMention && combinedUnread > 0),
                 )
             }
         }
@@ -2108,9 +2112,9 @@ internal fun ActivityConversationListRow(
                                         item.latestMessageArtifactIds.toHashSet()
                                     }
                                 }
-                            val anyLinkedArtifact =
+                            val newestArtifactLinked =
                                 allowArtifactGuide &&
-                                    attachedArtifacts.any { it.activityObject?.objectId in linkedArtifactIds }
+                                    (attachedArtifacts.lastOrNull()?.activityObject?.objectId in linkedArtifactIds)
                             val replyBudget =
                                 remember(model.replyTiers?.replies?.count, attachedArtifacts.size) {
                                     activityReplyAndArtifactBudget(
@@ -2126,7 +2130,7 @@ internal fun ActivityConversationListRow(
                                     rowTime = rowTimeForSubrows,
                                     maxReplies = replyBudget.maxReplies,
                                     hideMoreLine = replyBudget.hideReplyMoreLine,
-                                    continueGuide = anyLinkedArtifact,
+                                    continueGuide = newestArtifactLinked,
                                 )
                             }
                         }
@@ -2143,9 +2147,9 @@ internal fun ActivityConversationListRow(
                                     item.latestMessageArtifactIds.toHashSet()
                                 }
                             }
-                        val anyLinkedArtifact =
+                        val newestArtifactLinked =
                             allowArtifactGuide &&
-                                attachedArtifacts.any { it.activityObject?.objectId in linkedArtifactIds }
+                                (attachedArtifacts.lastOrNull()?.activityObject?.objectId in linkedArtifactIds)
                         val parentSender =
                             remember(item.kind, item.lastMessageSenderId, item.lastMessageSenderName, item.latestActivitySenderId, item.latestActivitySenderName, model.sender) {
                                 if (model.sender == ActivityConversationSender.System) {
@@ -2166,7 +2170,7 @@ internal fun ActivityConversationListRow(
                             artifacts = attachedArtifacts,
                             allowGuide = allowArtifactGuide,
                             linkedIds = linkedArtifactIds,
-                            guideStartsFromReplies = !hasNoActivity && model.replyTiers != null && anyLinkedArtifact,
+                            guideStartsFromReplies = !hasNoActivity && model.replyTiers != null && newestArtifactLinked,
                             parentSender = parentSender,
                             selectedArtifactKey = selectedArtifactKey,
                             senderProfiles = artifactSenderProfiles,

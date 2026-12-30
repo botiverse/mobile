@@ -1357,6 +1357,7 @@ internal fun activityExternalSelectedItemKey(
     items: List<InboxItem>,
     externalSelectedThreadId: String?,
     externalSelectedArtifactId: String? = null,
+    artifactHomeEntries: List<ActivityGroupedEntry.ArtifactHome> = emptyList(),
 ): String? {
     val artifactId = externalSelectedArtifactId?.trim()?.takeIf { it.isNotEmpty() }
     if (artifactId != null) {
@@ -1367,11 +1368,13 @@ internal fun activityExternalSelectedItemKey(
         }?.key
     }
     val threadId = externalSelectedThreadId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return items.firstOrNull { item ->
+    items.firstOrNull { item ->
         item.kind != InboxItemKind.Object &&
             ((item.isTaskConversation && item.threadChannelId?.value == threadId) ||
                 item.toConversationSummary().threadId.value == threadId)
-    }?.key
+    }?.let { return it.key }
+    val matchingHome = artifactHomeEntries.firstOrNull { it.home.channelId == threadId } ?: return null
+    return if (matchingHome.home.kind == "dm") "dm:${matchingHome.home.channelId}" else "channel:${matchingHome.home.channelId}"
 }
 
 internal fun activityPageDidAppearShouldRefresh(routeVisibleTick: Int, active: Boolean = true): Boolean =
@@ -2889,37 +2892,8 @@ internal fun SharedActivityList(
             listState.scrollToItem(0)
         }
     }
-    LaunchedEffect(presentedItems, active) {
-        if (!active) return@LaunchedEffect
-        val selected = selectedItemKey
-        if (selected != null && presentedItems.none { it.key == selected }) {
-            selectedItemKey = null
-        }
-    }
-    // task #45: when the adaptive workspace owns a selection, the row highlight
-    // must track THAT conversation or Artifact (e.g. Search opened a different session while
-    // this panel was covered, or an Artifact opened beside Activity) instead of reviving a stale
-    // checkpoint key.
-    LaunchedEffect(presentedItems, externalSelectedThreadId, externalSelectedArtifactId, externalSelectionOwned, active) {
-        if (!active) return@LaunchedEffect
-        val hasExternalTarget =
-            !externalSelectedArtifactId.isNullOrBlank() || !externalSelectedThreadId.isNullOrBlank()
-        if (!hasExternalTarget) {
-            if (externalSelectionOwned && selectedItemKey != null) {
-                selectedItemKey = null
-            }
-            return@LaunchedEffect
-        }
-        val nextKey =
-            activityExternalSelectedItemKey(
-                items = presentedItems,
-                externalSelectedThreadId = externalSelectedThreadId,
-                externalSelectedArtifactId = externalSelectedArtifactId,
-            )
-        if (selectedItemKey != nextKey) {
-            selectedItemKey = nextKey
-        }
-    }
+    // Selection-tracking LaunchedEffects live below `groupedActivityResult` so they also recognize
+    // synthetic `ArtifactHome` conversation keys when `activity_artifact_tree_v0` is active.
     // task #45: persist the selected row key with the presentation checkpoint so
     // remounting the panel (e.g. an inline rail destination covering it) keeps
     // the highlight instead of resetting to unselected.
@@ -3138,7 +3112,7 @@ internal fun SharedActivityList(
     val committedUnfollows = remember(presentationOwnerIdentity) { ActivityCommittedUnfollowHolder() }
     val committedUnfollowState = committedUnfollows.state
     var objectUndo by remember { mutableStateOf(ActivityObjectUndoState()) }
-    var pendingObjectPinRestore by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var pendingObjectPinRestore by remember { mutableStateOf<Map<String, () -> Unit>>(emptyMap()) }
     val openArtifactWebPage = rememberRaftWebPageOpener()
     val activityObjectWebBaseUrl =
         remember { RaftSharedStoreRegistry.currentOrNull()?.apiEnvironmentStore?.current()?.webUrl.orEmpty() }
@@ -3177,13 +3151,18 @@ internal fun SharedActivityList(
     // #224: the one place the list is computed: the rows drawn from the Store's list now, minus the rows
     // the person marked Done (swipeDoneUndo) or unfollowed here (committedUnfollowState, evaluated against
     // storeItems so neither the Store dispatch hop nor presentedItems lag flashes the row), read together.
+    val exitingCompanionKeys =
+        remember(pendingRowExits) {
+            pendingRowExits.exitingCompanionKeys()
+        }
     val hiddenPinnedKeys =
-        remember(swipeDoneUndo, pendingRowExits, committedUnfollowState) {
+        remember(swipeDoneUndo, pendingRowExits, exitingCompanionKeys, committedUnfollowState) {
             buildSet {
                 swipeDoneUndo.pending?.item?.key?.let(::add)
                 swipeDoneUndo.pending?.companionArtifacts?.forEach { add(it.key) }
                 addAll(swipeDoneUndo.sentDone.keys)
                 addAll(pendingRowExits.exitingByKey.keys)
+                addAll(exitingCompanionKeys)
                 addAll(committedUnfollowState.committedKeys)
             }
         }
@@ -3229,6 +3208,7 @@ internal fun SharedActivityList(
             renderedItems,
             storeItems,
             swipeDoneUndo,
+            exitingCompanionKeys,
             committedUnfollowState,
             selectedFilter,
             activityPinsUiState.enabled,
@@ -3238,7 +3218,11 @@ internal fun SharedActivityList(
             openItemKeyForArtifactTree,
             conversationList.context.mutedChannelIds,
         ) {
-            val baseListed = activitySwipeListedItems(renderedItems, swipeDoneUndo, committedUnfollowState, storeItems = storeItems)
+            val baseListed =
+                activitySwipeListedItems(renderedItems, swipeDoneUndo, committedUnfollowState, storeItems = storeItems)
+                    .let { rows ->
+                        if (exitingCompanionKeys.isEmpty()) rows else rows.filterNot { it.key in exitingCompanionKeys }
+                    }
             val listed =
                 withoutPinnedActivityRows(
                     items = baseListed,
@@ -3260,6 +3244,57 @@ internal fun SharedActivityList(
                 listed to grouped
             }
         }
+    val artifactHomeEntries: List<ActivityGroupedEntry.ArtifactHome> =
+        remember(groupedActivityResult) {
+            groupedActivityResult.second?.entries?.filterIsInstance<ActivityGroupedEntry.ArtifactHome>().orEmpty()
+        }
+    val artifactHomeSyntheticKeys: Set<String> =
+        remember(artifactHomeEntries) {
+            if (artifactHomeEntries.isEmpty()) {
+                emptySet()
+            } else {
+                artifactHomeEntries.mapTo(HashSet(artifactHomeEntries.size)) { entry ->
+                    if (entry.home.kind == "dm") "dm:${entry.home.channelId}" else "channel:${entry.home.channelId}"
+                }
+            }
+        }
+    LaunchedEffect(presentedItems, artifactHomeSyntheticKeys, active) {
+        if (!active) return@LaunchedEffect
+        val selected = selectedItemKey
+        if (selected != null && selected !in artifactHomeSyntheticKeys && presentedItems.none { it.key == selected }) {
+            selectedItemKey = null
+        }
+    }
+    // task #45: when the adaptive workspace owns a selection, the row highlight
+    // must track THAT conversation or Artifact (including synthetic ArtifactHome conversations).
+    LaunchedEffect(
+        presentedItems,
+        artifactHomeEntries,
+        externalSelectedThreadId,
+        externalSelectedArtifactId,
+        externalSelectionOwned,
+        active,
+    ) {
+        if (!active) return@LaunchedEffect
+        val hasExternalTarget =
+            !externalSelectedArtifactId.isNullOrBlank() || !externalSelectedThreadId.isNullOrBlank()
+        if (!hasExternalTarget) {
+            if (externalSelectionOwned && selectedItemKey != null) {
+                selectedItemKey = null
+            }
+            return@LaunchedEffect
+        }
+        val nextKey =
+            activityExternalSelectedItemKey(
+                items = presentedItems,
+                externalSelectedThreadId = externalSelectedThreadId,
+                externalSelectedArtifactId = externalSelectedArtifactId,
+                artifactHomeEntries = artifactHomeEntries,
+            )
+        if (selectedItemKey != nextKey) {
+            selectedItemKey = nextKey
+        }
+    }
     val pinnedArtifactAttachments: Map<String, PinnedConversationArtifacts> =
         groupedActivityResult.second?.pinnedAttachments ?: emptyMap()
     val companionArtifactsByParentKey: Map<String, List<InboxItem>> =
@@ -3437,9 +3472,7 @@ internal fun SharedActivityList(
         menuAnchor = anchor
     }
     fun openArtifactHomeMenu(entry: ActivityGroupedEntry.ArtifactHome, anchor: RaftPopoverAnchor) {
-        val unread = entry.artifacts.sumOf { it.unreadCount.coerceAtLeast(0) }
-        val hasMention = entry.artifacts.any { it.hasMention && it.unreadCount > 0 }
-        val synthetic = entry.home.toSyntheticConversationItem(entry.sortAt, unread, hasMention)
+        val synthetic = entry.home.toSyntheticConversationItem(entry.sortAt)
         RaftProductEvents.activityActionSelected(RaftActivityAction.OpenMenu, RaftActivityActionSurface.RowMenu)
         effectiveSwipeHost.close()
         activeMenuItem = synthetic
@@ -3496,6 +3529,8 @@ internal fun SharedActivityList(
                         storeItems = canonicalItems,
                         pinnedKeys = visiblePinnedKeySet,
                         onAll = selectedFilter == InboxFilter.All && activityPinsUiState.enabled,
+                        enabled = artifactTreeActive,
+                        mutedChannelIds = conversationList.context.mutedChannelIds,
                     )
             ) {
                 return null
@@ -3600,6 +3635,16 @@ internal fun SharedActivityList(
             applySwipeDone(swipeDoneUndo.flush(), flushTrigger)
         }
         objectUndo = objectUndo.flushUnfollow { latestOnIntent(SharedActivityIntent.UnfollowObject(it)) }
+        pendingObjectPinRestore =
+            if (showUndoToast && latestPinsUiState.enabled) {
+                buildMap {
+                    items.forEach { art ->
+                        latestPinsUiState.onCaptureObjectPinForUndo(art)?.let { restore -> put(art.key, restore) }
+                    }
+                }
+            } else {
+                emptyMap()
+            }
         RaftProductEvents.activityMark(RaftActivityMarkAction.Done)
         val nowMs = panelClock()
         var nextDone = swipeDoneUndo
@@ -3635,9 +3680,9 @@ internal fun SharedActivityList(
         objectUndo = objectUndo.flushUnfollow { latestOnIntent(SharedActivityIntent.UnfollowObject(it)) }
         pendingObjectPinRestore =
             if (showUndoToast && latestPinsUiState.enabled) {
-                latestPinsUiState.onCaptureObjectPinForUndo(item)?.let { restore -> item.key to restore }
+                latestPinsUiState.onCaptureObjectPinForUndo(item)?.let { restore -> mapOf(item.key to restore) }.orEmpty()
             } else {
-                null
+                emptyMap()
             }
         RaftProductEvents.activityMark(RaftActivityMarkAction.Done)
         latestOnIntent(
@@ -3701,6 +3746,7 @@ internal fun SharedActivityList(
         listOwnerServerId: String? = presentationServerId,
         fromOwnerDisposal: Boolean = false,
         clickedAtMillis: Long? = null,
+        capturedCompanionArtifacts: List<InboxItem>? = null,
     ) {
         if (item.kind == InboxItemKind.Object && actionId == "done") {
             return objectRowDone(
@@ -3735,7 +3781,15 @@ internal fun SharedActivityList(
             // One toast at a time: an end swipe's or object's toast gives way (waiting Unfollow commits first).
             swipeEndUndo = swipeEndUndo.dismiss()
             objectUndo = objectUndo.flushUnfollow { latestOnIntent(SharedActivityIntent.UnfollowObject(it)) }
-            val companions = companionArtifactsByParentKey[item.key].orEmpty()
+            val companions =
+                capturedCompanionArtifacts?.takeIf { it.isNotEmpty() }
+                    ?: companionArtifactsByParentKey[item.key].orEmpty()
+            val knownFrontiers =
+                if (artifactTreeActive) {
+                    activityKnownArtifactFrontiersForParent(item, snapshot.items)
+                } else {
+                    emptyMap()
+                }
             applySwipeDone(
                 swipeDoneUndo.swipe(
                     item = item,
@@ -3743,6 +3797,7 @@ internal fun SharedActivityList(
                     listOwnerServerId = listOwnerServerId,
                     clickedAtMillis = clickedAtMillis ?: panelClock(),
                     companionArtifacts = companions,
+                    knownArtifactFrontiers = knownFrontiers,
                 ),
                 trigger = if (fromOwnerDisposal) ActivityDoneCommitTrigger.PageHidden else ActivityDoneCommitTrigger.NextRow,
             )
@@ -3776,6 +3831,7 @@ internal fun SharedActivityList(
             listOwnerServerId = pending.listOwnerServerId,
             fromOwnerDisposal = fromOwnerDisposal,
             clickedAtMillis = pending.clickedAtMillis,
+            capturedCompanionArtifacts = pending.companionArtifacts.takeIf { it.isNotEmpty() },
         )
     }
     fun completePendingRowExit(key: String) {
@@ -3798,6 +3854,7 @@ internal fun SharedActivityList(
     fun startSwipeDone(renderedItemKey: String): Boolean {
         if (pendingRowExits.isExiting(renderedItemKey)) return false
         val currentItem = committedRowItem(renderedItemKey) ?: return false
+        val companions = companionArtifactsByParentKey[currentItem.key].orEmpty()
         pendingRowExits =
             pendingRowExits.start(
                 item = currentItem,
@@ -3807,6 +3864,7 @@ internal fun SharedActivityList(
                 listOwnerUserId = presentationAccountId.takeIf { it.isNotEmpty() },
                 listOwnerServerId = presentationServerId,
                 clickedAtMillis = panelClock(),
+                companionArtifacts = companions,
             )
         return true
     }
@@ -3879,6 +3937,7 @@ internal fun SharedActivityList(
                 return
             }
             if (item.key in lazyItemKeys && visibleInList) {
+                val companions = if (actionId == "done") companionArtifactsByParentKey[item.key].orEmpty() else emptyList()
                 pendingRowExits =
                     pendingRowExits.start(
                         item = item,
@@ -3888,6 +3947,7 @@ internal fun SharedActivityList(
                         listOwnerUserId = presentationAccountId.takeIf { it.isNotEmpty() },
                         listOwnerServerId = presentationServerId,
                         clickedAtMillis = clickedAtMillis,
+                        companionArtifacts = companions,
                     )
                 return
             }
@@ -3940,7 +4000,15 @@ internal fun SharedActivityList(
     // Parity with web activitySwipeActions.ts (#proj-o11y:#53): newer activity or an un-catchable
     // frontier move during the 8 s Undo wait calls the Done off immediately instead of leaving the
     // row hidden under a toast that says it is done.
-    LaunchedEffect(snapshot.items, swipeDoneUndo.pending, visiblePinnedKeySet, selectedFilter, activityPinsUiState.enabled) {
+    LaunchedEffect(
+        snapshot.items,
+        swipeDoneUndo.pending,
+        visiblePinnedKeySet,
+        selectedFilter,
+        activityPinsUiState.enabled,
+        artifactTreeActive,
+        conversationList.context.mutedChannelIds,
+    ) {
         val pending = swipeDoneUndo.pending ?: return@LaunchedEffect
         if (pending.action != ActivitySwipeDeferredAction.Done) return@LaunchedEffect
         val sameServer = pending.listOwnerServerId == null || pending.listOwnerServerId == presentationServerId
@@ -3951,6 +4019,8 @@ internal fun SharedActivityList(
                 storeItems = snapshot.items,
                 pinnedKeys = visiblePinnedKeySet,
                 onAll = selectedFilter == InboxFilter.All && activityPinsUiState.enabled,
+                enabled = artifactTreeActive,
+                mutedChannelIds = conversationList.context.mutedChannelIds,
             )
         ) {
             val nextUndo = swipeDoneUndo.undo(pending.token)
@@ -4187,6 +4257,7 @@ internal fun SharedActivityList(
                                 selectedArtifactKey = pinnedSelectedArtifactKey,
                                 artifactSenderProfiles = senderProfiles,
                                 artifactJointChannelIds = conversationList.context.jointChannelIds,
+                                suppressAttachedMentionMarker = selectedFilter == InboxFilter.Mentions,
                                 onOpenArtifact = if (pinnedVisibleArtifacts.isNotEmpty()) ({ art -> if (!isDragging) openArtifactItem(art) }) else null,
                                 onOpenArtifactMenu = if (pinnedVisibleArtifacts.isNotEmpty()) ({ art, anchor -> if (!isDragging) openArtifactMenu(art, anchor) }) else null,
                                 modifier = pinModifier.testTag("inbox-pinned-row"),
@@ -4290,6 +4361,7 @@ internal fun SharedActivityList(
                                     selectedArtifactKey = rowSelectedArtifactKey,
                                     artifactSenderProfiles = senderProfiles,
                                     artifactJointChannelIds = conversationList.context.jointChannelIds,
+                                    suppressAttachedMentionMarker = selectedFilter == InboxFilter.Mentions,
                                     onOpenArtifact = if (entry.attachedArtifacts.isNotEmpty()) ::openArtifactItem else null,
                                     onOpenArtifactMenu = if (entry.attachedArtifacts.isNotEmpty()) ::openArtifactMenu else null,
                                     modifier = Modifier.testTag("inbox-row"),
@@ -4316,9 +4388,7 @@ internal fun SharedActivityList(
                                     openGestureKey = "artifact-home:${homeEntry.key}|owner:$renderedPresentationOwnerIdentity|presentation:$renderedPresentationGeneration",
                                     captureMenuAnchor = !listState.isScrollInProgress,
                                     onOpenHome = {
-                                        val unread = homeEntry.artifacts.sumOf { it.unreadCount.coerceAtLeast(0) }
-                                        val hasMention = homeEntry.artifacts.any { it.hasMention && it.unreadCount > 0 }
-                                        val synthetic = homeEntry.home.toSyntheticConversationItem(homeEntry.sortAt, unread, hasMention)
+                                        val synthetic = homeEntry.home.toSyntheticConversationItem(homeEntry.sortAt)
                                         selectedItemKey = synthetic.key
                                         onOpenItem(synthetic)
                                     },
@@ -4483,10 +4553,10 @@ internal fun SharedActivityList(
                         objectUndo.undo(pending.token) { undone ->
                             swipeDoneUndo = swipeDoneUndo.doneUndone(undone.key)
                             latestOnIntent(SharedActivityIntent.UndoObjectDone(undone))
-                            val restore = pendingObjectPinRestore
-                            if (restore != null && restore.first == undone.key) {
-                                pendingObjectPinRestore = null
-                                restore.second.invoke()
+                            val restore = pendingObjectPinRestore[undone.key]
+                            if (restore != null) {
+                                pendingObjectPinRestore = pendingObjectPinRestore - undone.key
+                                restore.invoke()
                             }
                         }
                 },
@@ -4544,7 +4614,11 @@ internal fun SharedActivityList(
             val isPinned = activityPinsUiState.isPinned(item)
             val isArtifactHomeMenu = activeMenuArtifactHomeCompanions.isNotEmpty()
             val hasUnreadAttachedArtifacts =
-                !isArtifactHomeMenu && companionArtifactsByParentKey[item.key].orEmpty().any { it.unreadCount > 0 }
+                if (isArtifactHomeMenu) {
+                    activeMenuArtifactHomeCompanions.any { it.unreadCount > 0 }
+                } else {
+                    companionArtifactsByParentKey[item.key].orEmpty().any { it.unreadCount > 0 }
+                }
             val actionIds =
                 activityContextMenuActionIds(
                     item = item,
@@ -4553,6 +4627,7 @@ internal fun SharedActivityList(
                     isPinned = isPinned,
                     hideDone = activeMenuHideDone,
                     headerOnlyArtifactHome = isArtifactHomeMenu,
+                    hasUnreadAttachedArtifacts = hasUnreadAttachedArtifacts,
                 )
             val labels =
                 actionIds.associateWith { actionId ->
@@ -4700,6 +4775,7 @@ internal fun activityContextMenuActionIds(
     isPinned: Boolean = false,
     hideDone: Boolean = false,
     headerOnlyArtifactHome: Boolean = false,
+    hasUnreadAttachedArtifacts: Boolean = false,
 ): List<String> =
     buildList {
         val pinActionId =
@@ -4718,7 +4794,7 @@ internal fun activityContextMenuActionIds(
         }
         if (headerOnlyArtifactHome) {
             // Header-only ArtifactHome row: Mark as read only when unread (no Mark as unread), Done, Pin, Mute.
-            if (item.unreadCount > 0) add("toggle-read")
+            if (item.unreadCount > 0 || hasUnreadAttachedArtifacts) add("toggle-read")
             if (!hideDone) add("done")
             if (pinActionId != null) add(pinActionId)
             if (item.kind == InboxItemKind.Channel || item.kind == InboxItemKind.DirectMessage) {
@@ -4779,6 +4855,7 @@ internal fun activityContextMenuItems(
             isPinned = isPinned,
             hideDone = hideDone,
             headerOnlyArtifactHome = headerOnlyArtifactHome,
+            hasUnreadAttachedArtifacts = hasUnreadAttachedArtifacts,
         )
     return actionIds.mapIndexed { index, actionId ->
         RaftBaseMenuItem(
