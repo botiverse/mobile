@@ -1635,9 +1635,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
             }
             is SharedActivityIntent.RowOpened -> onRowOpened(intent)
-            is SharedActivityIntent.ChannelAccessLost -> dropRetainedRows(intent) { item ->
-                item.touchesChannel(intent.channelIds)
-            }
+            is SharedActivityIntent.ChannelAccessLost ->
+                dropAccessLostHolds(intent, channelIds = intent.channelIds) { item ->
+                    item.touchesChannel(intent.channelIds)
+                }
             is SharedActivityIntent.ChannelEntitiesOverlaid -> Unit
             is SharedActivityIntent.ApplyRealtimeEvent -> {
                 if (intent.event is PerReceiverReadStateChanged) {
@@ -1732,16 +1733,92 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     /**
-     * Access loss (left or removed from a channel, channel deleted, server left or
-     * deleted): the retained rows [matching] cannot stay as "read" rows. Each leaves the list and the
-     * retained set at once. A row that was merely read keeps its place (see [withRetainedReadRows]).
+     * Access loss (left or removed from a channel, channel deleted, server left or deleted):
+     * locally held rows [matching] (retained read rows in Unread, or rows held by an active
+     * [realtimeHighWater] patch) cannot stay alive once the user lost access. Each clears its
+     * high-water / catch-up state and leaves the list immediately; non-held rows stay for the
+     * canonical refresh (see [withRetainedReadRows]).
      */
-    private fun dropRetainedRows(intent: SharedActivityIntent, matching: (InboxItem) -> Boolean) {
+    private fun dropAccessLostHolds(
+        intent: SharedActivityIntent,
+        channelIds: Set<String>? = null,
+        matching: (InboxItem) -> Boolean,
+    ) {
         synchronized(realtimeOwnerLock) {
             val current = _state.value
-            if (current.retainedReadRowKeys.isEmpty()) return@synchronized
-            val next = current.withRetainedRowsDropped(matching)
-            if (next !== current) reduceState(intent, next)
+            val matchingHighWaterKeys = mutableSetOf<String>()
+            if (channelIds == null) {
+                matchingHighWaterKeys += realtimeHighWater.keys
+                clearRealtimeHighWaterLocked()
+                resetRealtimeCatchUpLocked()
+            } else {
+                current.items.forEach { item ->
+                    if (item.key in realtimeHighWater && matching(item)) {
+                        matchingHighWaterKeys += item.key
+                    }
+                }
+                if (realtimeHighWater.isNotEmpty()) {
+                    channelIds.forEach { id ->
+                        listOf("channel:$id", "dm:$id", "thread:$id").forEach { key ->
+                            if (key in realtimeHighWater) matchingHighWaterKeys += key
+                        }
+                    }
+                }
+                matchingHighWaterKeys.forEach { key ->
+                    realtimeHighWater.remove(key)
+                    optimisticSendBaselines.remove(key)
+                    pendingOptimisticLocalIds.remove(key)
+                }
+                if (realtimeCatchUpTarget?.channelId?.value in channelIds) {
+                    resetRealtimeCatchUpLocked()
+                }
+            }
+            val dropKeys =
+                current.items
+                    .asSequence()
+                    .filter { item ->
+                        matching(item) &&
+                            (item.key in current.retainedReadRowKeys || item.key in matchingHighWaterKeys)
+                    }
+                    .mapTo(mutableSetOf(), InboxItem::key)
+            if (dropKeys.isEmpty()) {
+                val hasStaleOtherFilterCache =
+                    current.filterSnapshots.any { (filter, snap) ->
+                        filter != current.selectedFilter && (channelIds == null || snap.items.any(matching))
+                    }
+                if (hasStaleOtherFilterCache) {
+                    val keepCurrent = current.filterSnapshots[current.selectedFilter]
+                    reduceState(
+                        intent,
+                        current.copy(
+                            filterSnapshots = if (keepCurrent != null) mapOf(current.selectedFilter to keepCurrent) else emptyMap(),
+                        ),
+                    )
+                }
+                return@synchronized
+            }
+            val snapshot = current.snapshot
+            val leaving = snapshot?.items.orEmpty().filter { it.key in dropKeys }
+            val countedLeaving =
+                leaving.count { item ->
+                    val alreadyLeftCount =
+                        !current.selectedFilter.keepsReadActivityRows() &&
+                            item.key in current.retainedReadRowKeys &&
+                            !item.showsUnread
+                    !alreadyLeftCount
+                }
+            val next =
+                current.copy(
+                    retainedReadRowKeys = current.retainedReadRowKeys - dropKeys,
+                    snapshot =
+                        snapshot?.copy(
+                            items = snapshot.items.filterNot { it.key in dropKeys },
+                            totalCount = (snapshot.totalCount - countedLeaving).coerceAtLeast(0),
+                            totalUnreadCount = (snapshot.totalUnreadCount - leaving.sumOf { it.unreadCount }).coerceAtLeast(0),
+                        ),
+                    pendingDeferredHide = current.pendingDeferredHide?.takeUnless { it.itemKey in dropKeys },
+                )
+            reduceState(intent, next, invalidateOtherFilters = true)
         }
     }
 
@@ -1811,7 +1888,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private fun checkRetainedChannelReadableLocked(channelId: String) {
         val current = _state.value
-        if (!current.hasRetainedRowsFor(channelId)) return
+        if (!current.hasHeldRowsFor(channelId)) return
         channelAccessGenerations[channelId] = (channelAccessGenerations[channelId] ?: 0L) + 1L
         if (channelAccessChecks[channelId]?.isActive == true) return
         val ownerServerId = current.ownerServerId
@@ -1828,10 +1905,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 val latest = _state.value
                                 when {
                                     latest.ownerServerId != ownerServerId || latest.ownerUserId != ownerUserId -> false
-                                    (channelAccessGenerations[channelId] ?: 0L) != generation -> latest.hasRetainedRowsFor(channelId)
+                                    (channelAccessGenerations[channelId] ?: 0L) != generation -> latest.hasHeldRowsFor(channelId)
                                     else -> {
                                         if (lost) {
-                                            dropRetainedRows(SharedActivityIntent.ChannelAccessLost(setOf(channelId))) { item ->
+                                            dropAccessLostHolds(
+                                                SharedActivityIntent.ChannelAccessLost(setOf(channelId)),
+                                                channelIds = setOf(channelId),
+                                            ) { item ->
                                                 item.touchesChannel(setOf(channelId))
                                             }
                                         }
@@ -1850,6 +1930,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         channelAccessChecks[channelId] = job
         job.start()
     }
+
+    private fun SharedActivityState.hasHeldRowsFor(channelId: String): Boolean =
+        hasRetainedRowsFor(channelId) || hasRealtimeHighWaterFor(channelId)
+
+    private fun SharedActivityState.hasRealtimeHighWaterFor(channelId: String): Boolean =
+        realtimeHighWater.isNotEmpty() &&
+            items.any { item -> item.key in realtimeHighWater && item.touchesChannel(setOf(channelId)) }
 
     private fun SharedActivityState.hasRetainedRowsFor(channelId: String): Boolean =
         retainedReadRowKeys.isNotEmpty() &&
@@ -2943,7 +3030,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     ): Job? {
         val event = intent.event
         if (event.dropsServerAccess(_state.value)) {
-            dropRetainedRows(intent) { true }
+            dropAccessLostHolds(intent, channelIds = null) { true }
         }
         event.channelUpdatedId()?.let(::checkRetainedChannelReadableLocked)
         if (event is NotificationRetracted) {
@@ -9643,11 +9730,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 ?.takeIf { !keptShownOverStale }
                 ?.data?.items
                 ?.firstOrNull(matchRow)
+        val heldInHighWater =
+            nextState.items.any { item -> matchRow(item) && item.key in realtimeHighWater }
         val behind =
             when {
                 servedRow != null -> isCatchUpRowBehind(servedRow, target)
-                result is DataResult.Content && !keptShownOverStale -> target.reopen || revivedKey != null
-                result is DataResult.Empty -> target.reopen || revivedKey != null
+                result is DataResult.Content && !keptShownOverStale -> target.reopen || revivedKey != null || heldInHighWater
+                result is DataResult.Empty -> target.reopen || revivedKey != null || heldInHighWater
                 else -> true
             }
         settleRealtimeCatchUpVerdictLocked(
@@ -10167,7 +10256,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             preservePendingRealtimeUnread = backgroundRefresh,
                             // Rows below the fetched pages were not answered yet: their realtime
                             // high-water waits for the page that serves them.
-                            pruneUnlisted = !keepUnfetchedTail
+                            pruneUnlisted = !keepUnfetchedTail,
+                            revivedKey = realtimeCatchUpTarget?.revivedKey,
                         )
                     // `inbox_row_position_v1`: each answered row the list shows merges by the per-row rule.
                     val (answerItems, positionUnreadDelta) =
@@ -10388,12 +10478,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             reconcileRealtimeHighWater(
                                 canonicalItems = emptyList(),
                                 append = false,
-                                preservePendingRealtimeUnread = backgroundRefresh
+                                preservePendingRealtimeUnread = backgroundRefresh,
+                                revivedKey = realtimeCatchUpTarget?.revivedKey,
                             )
                         } else {
                             ActivityRealtimeReconcileResult(items = emptyList())
                         }
-                    if (!append && !realtimeReconcile.preserveTotalUnreadFloor) {
+                    val keptEmptyRows = realtimeReconcile.preserveTotalUnreadFloor || realtimeReconcile.items.isNotEmpty()
+                    if (!append && !keptEmptyRows) {
                         clearRealtimeHighWaterLocked()
                     }
                     val snapshot =
@@ -10405,7 +10497,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 server = server,
                                 items = realtimeReconcile.items.withRetainedReadRows(current, realtimeCatchUpTarget?.revivedKey),
                                 totalCount =
-                                    if (realtimeReconcile.preserveTotalUnreadFloor) {
+                                    if (keptEmptyRows) {
                                         maxOf(current.totalCount, realtimeReconcile.items.size)
                                     } else {
                                         0
@@ -10422,7 +10514,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         current.copy(
                             snapshot = snapshot,
                             senderProfiles =
-                                if (append || realtimeReconcile.preserveTotalUnreadFloor) {
+                                if (append || keptEmptyRows) {
                                     current.senderProfiles + senderProfiles
                                 } else {
                                     senderProfiles
@@ -10493,18 +10585,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         canonicalItems: List<InboxItem>,
         append: Boolean,
         preservePendingRealtimeUnread: Boolean,
-        pruneUnlisted: Boolean = true
+        pruneUnlisted: Boolean = true,
+        revivedKey: String? = null,
     ): ActivityRealtimeReconcileResult {
         if (append || realtimeHighWater.isEmpty()) {
             return ActivityRealtimeReconcileResult(items = canonicalItems)
         }
+        val currentState = _state.value
+        val now = nowMillis()
         val currentThreads =
-            _state.value.items
+            currentState.items
                 .asSequence()
                 .filter { item -> item.kind == InboxItemKind.Thread }
                 .associateBy { item -> item.key }
         val currentChannels =
-            _state.value.items
+            currentState.items
                 .asSequence()
                 .filter { item -> item.isChannelOrDmRow() }
                 .associateBy { item -> item.key }
@@ -10599,22 +10694,54 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     if (canonical.isJointActivityRow()) held.copy(latestActivitySeq = current.latestActivitySeq) else held
                 }
             }
-        val missingCurrent =
+        val missingThreads =
             if (preservePendingRealtimeUnread) {
                 currentThreads.values.filter { current ->
-                    current.key !in canonicalKeys && current.key in realtimeHighWater
+                    if (current.key in canonicalKeys) return@filter false
+                    val localVersion = realtimeHighWater[current.key] ?: return@filter false
+                    val holdLapsed = localVersion.holdUntilMillis?.let { until -> now > until } ?: false
+                    !holdLapsed
                 }
             } else {
                 emptyList()
             }
-        if (missingCurrent.isNotEmpty()) preserveTotalUnreadFloor = true
+        // #wg-mobile-feedback:#402 (Hands 434798e9): a channel/DM row (notably a joint channel row
+        // patched by applyChannelMessageNewPatch outside mergeAnswerByPositionLocked) can be bumped
+        // to the top by a live message while a lagging page-1 refresh still omits it. Keep the row
+        // inside its bounded hold so it does not appear → disappear → reappear. Revived retained
+        // read rows in Unread stay delegated to withRetainedReadRows (web keepRevivedRowShown).
+        val missingChannels =
+            if (preservePendingRealtimeUnread) {
+                currentChannels.values.filter { current ->
+                    if (current.key in canonicalKeys) return@filter false
+                    if (current.key == revivedKey && current.key in currentState.retainedReadRowKeys) return@filter false
+                    if (!currentState.selectedFilter.keepsReadActivityRows() && !current.showsUnread) return@filter false
+                    val localVersion = realtimeHighWater[current.key] ?: return@filter false
+                    val holdLapsed = localVersion.holdUntilMillis?.let { until -> now > until } ?: true
+                    if (holdLapsed) return@filter false
+                    if (localVersion.optimisticLocalMessageId != null) {
+                        current.lastMessageId?.value == localVersion.optimisticLocalMessageId
+                    } else {
+                        localVersion.seq != null && current.latestActivitySeq == localVersion.seq
+                    }
+                }
+            } else {
+                emptyList()
+            }
+        val missingCurrent = missingThreads + missingChannels
+        val missingKeys = missingCurrent.mapTo(mutableSetOf(), InboxItem::key)
+        if (missingThreads.isNotEmpty() || missingChannels.any { it.showsUnread && realtimeHighWater[it.key]?.inPlaceUnread == true }) {
+            preserveTotalUnreadFloor = true
+        }
         realtimeHighWater.keys.toList().forEach { key ->
-            if (
-                pruneUnlisted &&
-                key !in canonicalKeys &&
-                (!preservePendingRealtimeUnread || key !in currentThreads)
-            ) {
+            val localVersion = realtimeHighWater[key]
+            val holdLapsed = localVersion?.holdUntilMillis?.let { until -> now > until } ?: false
+            if (holdLapsed || (pruneUnlisted && key !in canonicalKeys && key !in missingKeys)) {
                 realtimeHighWater.remove(key)
+                if (localVersion?.optimisticLocalMessageId != null) {
+                    optimisticSendBaselines.remove(key)
+                    pendingOptimisticLocalIds.remove(key)
+                }
             }
         }
         return ActivityRealtimeReconcileResult(
@@ -10627,7 +10754,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     // A kept row holds the newest message, which the served order (the view's,
                     // without it) does not know: it stays on top instead of dropping back (web
                     // preserveNewerChannelActivity / preserveNewerThreadActivity). Rows held from
-                    // realtime (kept channel rows, kept thread rows and missing thread rows) keep
+                    // realtime (kept channel rows, kept thread rows and missing held rows) keep
                     // the order they are shown in now, so a stale answer never flips them.
                     // Hands 62498f69: a thread row patched to the top dropped back under the old
                     // head on the lagging re-read and returned when the server caught up, so the
@@ -10636,11 +10763,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     // all of them: a row held after newer activity reached other rows sat over
                     // them, older rows on top (artin, 1.23.0: three 25-60 min threads over
                     // "just now" rows).
-                    if (keptChannelKeys.isEmpty() && keptThreadKeys.isEmpty()) {
+                    if (keptChannelKeys.isEmpty() && keptThreadKeys.isEmpty() && missingChannels.isEmpty()) {
                         items
                     } else {
-                        val shownOrder = _state.value.items.withIndex().associate { (index, item) -> item.key to index }
-                        val heldKeys = keptChannelKeys + keptThreadKeys + missingCurrent.map(InboxItem::key)
+                        val shownOrder = currentState.items.withIndex().associate { (index, item) -> item.key to index }
+                        val heldKeys = keptChannelKeys + keptThreadKeys + missingKeys
                         val held = items.filter { it.key in heldKeys }.sortedBy { shownOrder[it.key] ?: Int.MAX_VALUE }
                         activityRowsWithHeldRowsAtTheirTime(served = items.filterNot { it.key in heldKeys }, held = held)
                     }
@@ -11243,6 +11370,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             removeItemOptimistically(heldItem, clearFollowedUnread = !intent.asPressed)
         }
         synchronized(realtimeOwnerLock) {
+            if (sameListServer) {
+                realtimeHighWater.remove(item.key)
+                optimisticSendBaselines.remove(item.key)
+                pendingOptimisticLocalIds.remove(item.key)
+                if (realtimeCatchUpTarget?.channelId?.value == targetChannelId.value) {
+                    resetRealtimeCatchUpLocked()
+                }
+            }
             inPlaceDriftCheck.clearPartialReadPending(targetChannelId.value)
             cancelDeferredSyncRowCheckLocked(targetChannelId.value)
             inPlaceDriftCheck.noteSyncRowDeleted(targetChannelId.value)
@@ -13108,7 +13243,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     rows.isEmpty() || doneFrontierSeq == null -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { it.kind == InboxItemKind.Thread } -> ActivityRemoteDoneOutcome.CannotTell
                     // #raft-architecture:#67: joint row served display seq can name a different message than storage-latest; never compare seq (matches applyActivityDoneUpdatedLocked).
-                    rows.any { it.isJointActivityRow() } -> ActivityRemoteDoneOutcome.CannotTell
+                    rows.any { it.isJointActivityRow() } -> {
+                        rows.forEach { row ->
+                            realtimeHighWater.remove(row.key)
+                            optimisticSendBaselines.remove(row.key)
+                            pendingOptimisticLocalIds.remove(row.key)
+                        }
+                        if (realtimeCatchUpTarget?.channelId?.value == channelId) {
+                            resetRealtimeCatchUpLocked()
+                        }
+                        ActivityRemoteDoneOutcome.CannotTell
+                    }
                     rows.any { it.latestActivitySeq == null } -> ActivityRemoteDoneOutcome.CannotTell
                     rows.any { compareActivitySeq(it.latestActivitySeq, doneFrontierSeq) > 0 } ->
                         ActivityRemoteDoneOutcome.KeptNewerActivity
@@ -13125,6 +13270,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 cancelDeferredSyncRowCheckLocked(channelId)
                 inPlaceDriftCheck.noteSyncRowDeleted(channelId)
                 val keys = rows.mapTo(HashSet()) { it.key }
+                keys.forEach { key ->
+                    realtimeHighWater.remove(key)
+                    optimisticSendBaselines.remove(key)
+                    pendingOptimisticLocalIds.remove(key)
+                }
                 reduceState(
                     SharedActivityIntent.ApplyRemoteDone(channelId, doneFrontierSeq),
                     current.copy(
@@ -13414,6 +13564,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 // Already on the server: the hold starts now, as for a confirmed Done made here.
                                 doneOverlay.remember(owner, shown)?.let { generation -> doneOverlay.confirm(owner, shown.key, generation) }
                             }
+                            realtimeHighWater.remove(shown.key)
+                            optimisticSendBaselines.remove(shown.key)
+                            pendingOptimisticLocalIds.remove(shown.key)
                             items.removeAt(index)
                             moved -= shown.key
                             totalCount -= 1
@@ -13503,8 +13656,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     private fun removeItemOptimistically(item: InboxItem, clearFollowedUnread: Boolean = true) {
-        if (clearFollowedUnread) {
-            synchronized(realtimeOwnerLock) { rememberFollowedThreadLocked(item, unreadCleared = true) }
+        synchronized(realtimeOwnerLock) {
+            if (clearFollowedUnread) rememberFollowedThreadLocked(item, unreadCleared = true)
+            realtimeHighWater.remove(item.key)
+            optimisticSendBaselines.remove(item.key)
+            pendingOptimisticLocalIds.remove(item.key)
         }
         val current = _state.value
         val snapshot = current.snapshot ?: return
@@ -13740,6 +13896,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             return null
         }
         if (event.position != null && conversations.any { it.isJointActivityRow() }) {
+            conversations.forEach { row ->
+                realtimeHighWater.remove(row.key)
+                optimisticSendBaselines.remove(row.key)
+                pendingOptimisticLocalIds.remove(row.key)
+            }
+            if (realtimeCatchUpTarget?.channelId?.value == event.rowId) {
+                resetRealtimeCatchUpLocked()
+            }
             diagnosticsLogger(
                 "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=joint"
             )
@@ -13776,6 +13940,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         }
         val droppedKeys = listed.mapTo(HashSet()) { it.key }
+        droppedKeys.forEach { key ->
+            realtimeHighWater.remove(key)
+            optimisticSendBaselines.remove(key)
+            pendingOptimisticLocalIds.remove(key)
+        }
         val droppedConvCount =
             conversations.count { item ->
                 val alreadyLeftCount =
