@@ -6,6 +6,7 @@ import build.raft.app.data.ACTIVITY_PINS_FEATURE_FLAG_KEY
 import build.raft.app.data.CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY
 import build.raft.app.data.MENTION_NICKNAMES_FEATURE_FLAG_KEY
 import build.raft.app.data.TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY
+import build.raft.app.data.ACTIVITY_ARTIFACT_TREE_FEATURE_FLAG_KEY
 import build.raft.app.data.ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY
 import build.raft.app.data.AGENT_PROFILE_V2_FEATURE_FLAG_KEY
 import build.raft.app.data.REMINDER_RUNS_FEATURE_FLAG_KEY
@@ -470,6 +471,12 @@ class DiagnosticFeatureFlagOverrideRegistry(
                 nowMillis = nowMillis,
                 expiryScheduler = expiryScheduler,
                 onChanged = { bumpRevision(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY) },
+            ),
+            ServerExactDiagnosticFeatureFlagConsumer(
+                key = ACTIVITY_ARTIFACT_TREE_FEATURE_FLAG_KEY,
+                nowMillis = nowMillis,
+                expiryScheduler = expiryScheduler,
+                onChanged = { bumpRevision(ACTIVITY_ARTIFACT_TREE_FEATURE_FLAG_KEY) },
             ),
             ServerExactDiagnosticFeatureFlagConsumer(
                 key = AGENT_PROFILE_V2_FEATURE_FLAG_KEY,

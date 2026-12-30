@@ -210,6 +210,12 @@ data class InboxItem(
      */
     val latestMessageReplies: LatestMessageReplies? = null,
     /**
+     * Artifact IDs (`pt_…`) visibly linked by this conversation row's latest message when
+     * `activity_artifact_tree_v0` is enabled (`#wg-mobile-sync:#640`, `#proj-workspace:#533`,
+     * botiverse/slock `#20319`). Empty when absent, retracted/hidden, or flag off.
+     */
+    val latestMessageArtifactIds: List<String> = emptyList(),
+    /**
      * `#triage:#1019` (`packages/shared/src/readAllPosition.ts`): optional server mark present only on
      * conversation rows of a `X-Raft-Read-All-Included: pending` answer to a request carrying
      * `X-Raft-Read-All-Position`. `true` means Mark all as read covers the row; `false` means newer

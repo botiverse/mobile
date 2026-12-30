@@ -3419,6 +3419,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 latestActivitySenderAvatarWireValue = message.author.avatar?.wireValue,
                 // Web inboxStore receiveThreadReply: `latestDelegatedBy` follows the new message.
                 latestDelegatedBy = message.delegatedBy,
+                latestMessageArtifactIds = extractLatestMessageArtifactIds(message.body),
                 replyCount = existing.replyCount + 1,
                 latestActivitySeq = incomingSeq ?: existing.latestActivitySeq,
                 // Keep the Done/read overlay marker in step with the patched row
@@ -3506,6 +3507,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 lastMessageSenderKind = message.author.kind,
                 lastMessageSenderAvatarWireValue = message.author.avatar?.wireValue,
                 latestDelegatedBy = message.delegatedBy,
+                latestMessageArtifactIds = extractLatestMessageArtifactIds(message.body),
                 latestActivitySeq = incomingSeq,
                 // `inbox_row_position_v1`: the read/Done marker follows the message like a thread
                 // row's (patchThreadRowWithMessage), so a read of the patched row covers it.
@@ -3890,6 +3892,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             latestDelegatedBy = null,
                             latestRetracted = false,
                             latestHiddenForMe = false,
+                            latestMessageArtifactIds = extractLatestMessageArtifactIds(write.body),
                             replyCount = existing.replyCount + 1,
                             unreadCount = 0,
                             firstUnreadMessageId = null,
@@ -3908,6 +3911,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             latestDelegatedBy = null,
                             latestRetracted = false,
                             latestHiddenForMe = false,
+                            latestMessageArtifactIds = extractLatestMessageArtifactIds(write.body),
                             unreadCount = 0,
                             firstUnreadMessageId = null,
                             hasMention = false,
@@ -4004,6 +4008,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             latestDelegatedBy = message.delegatedBy,
                             latestRetracted = false,
                             latestHiddenForMe = false,
+                            latestMessageArtifactIds = extractLatestMessageArtifactIds(message.body),
                             replyCount = if (hadOptimistic) existing.replyCount else existing.replyCount + 1,
                             latestActivitySeq = incomingSeq ?: existing.latestActivitySeq,
                             readStateLatestActivitySeq = existing.advancedActivityFrontier(message.seq),
@@ -4024,6 +4029,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             latestDelegatedBy = message.delegatedBy,
                             latestRetracted = false,
                             latestHiddenForMe = false,
+                            latestMessageArtifactIds = extractLatestMessageArtifactIds(message.body),
                             latestActivitySeq = incomingSeq ?: existing.latestActivitySeq,
                             readStateLatestActivitySeq =
                                 if (rowPositionOnLocked()) {
@@ -6113,6 +6119,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 latestActivitySenderKind = message.author.kind,
                 latestActivitySenderAvatarWireValue = message.author.avatar?.wireValue,
                 latestDelegatedBy = message.delegatedBy,
+                latestMessageArtifactIds = extractLatestMessageArtifactIds(message.body),
                 replyCount = replyCount + 1,
                 latestActivitySeq = seq
             )
@@ -6126,6 +6133,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 lastMessageSenderKind = message.author.kind,
                 lastMessageSenderAvatarWireValue = message.author.avatar?.wireValue,
                 latestDelegatedBy = message.delegatedBy,
+                latestMessageArtifactIds = extractLatestMessageArtifactIds(message.body),
                 latestActivitySeq = seq
             )
         }
@@ -10818,6 +10826,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 latestDelegatedBy = current.latestDelegatedBy,
                 latestRetracted = current.latestRetracted,
                 latestHiddenForMe = current.latestHiddenForMe,
+                latestMessageArtifactIds = current.latestMessageArtifactIds,
             ).let { held -> if (localVersion.inPlaceUnread) held.withUnreadOf(current) else held }
         }
         val localSeq = localVersion.seq
@@ -10849,6 +10858,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             lastMessageSenderKind = current.lastMessageSenderKind,
             lastMessageSenderAvatarWireValue = current.lastMessageSenderAvatarWireValue,
             latestDelegatedBy = current.latestDelegatedBy,
+            latestMessageArtifactIds = current.latestMessageArtifactIds,
             latestActivitySeq = current.latestActivitySeq
         ).let { held -> if (localVersion.inPlaceUnread) held.withUnreadOf(current) else held }
     }
@@ -10913,6 +10923,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             latestActivitySenderKind = current.latestActivitySenderKind,
             latestActivitySenderAvatarWireValue = current.latestActivitySenderAvatarWireValue,
             latestDelegatedBy = current.latestDelegatedBy,
+            latestMessageArtifactIds = current.latestMessageArtifactIds,
             replyCount = current.replyCount,
             unreadCount = current.unreadCount,
             firstUnreadMessageId = current.firstUnreadMessageId
@@ -15898,11 +15909,24 @@ private fun InboxItem.activityUnreadAnchor(): MessageId? =
     val next =
         when {
             isChannelOrDmRow() ->
-                if (lastMessageId == messageId) copy(lastMessagePreview = body) else this
+                if (lastMessageId == messageId) {
+                    copy(
+                        lastMessagePreview = body,
+                        latestMessageArtifactIds = extractLatestMessageArtifactIds(body),
+                    )
+                } else {
+                    this
+                }
             kind == InboxItemKind.Thread ->
                 copy(
                     lastMessagePreview = if (lastMessageId == messageId) body else lastMessagePreview,
                     latestActivityPreview = if (latestActivityMessageId == messageId) body else latestActivityPreview,
+                    latestMessageArtifactIds =
+                        if (latestActivityMessageId == messageId) {
+                            extractLatestMessageArtifactIds(body)
+                        } else {
+                            latestMessageArtifactIds
+                        },
                     parentMessagePreview = if (parentMessageId == messageId) body else parentMessagePreview,
                     latestReplies =
                         latestReplies.map { reply ->
@@ -15918,13 +15942,23 @@ private fun InboxItem.activityUnreadAnchor(): MessageId? =
     val next =
         when {
             isChannelOrDmRow() ->
-                if (lastMessageId == messageId) copy(lastMessagePreview = placeholder, latestRetracted = true) else this
+                if (lastMessageId == messageId) {
+                    copy(
+                        lastMessagePreview = placeholder,
+                        latestRetracted = true,
+                        latestMessageArtifactIds = emptyList(),
+                    )
+                } else {
+                    this
+                }
             kind == InboxItemKind.Thread ->
                 copy(
                     lastMessagePreview = if (lastMessageId == messageId) placeholder else lastMessagePreview,
                     latestActivityPreview =
                         if (latestActivityMessageId == messageId) placeholder else latestActivityPreview,
                     latestRetracted = latestRetracted || latestActivityMessageId == messageId,
+                    latestMessageArtifactIds =
+                        if (latestActivityMessageId == messageId) emptyList() else latestMessageArtifactIds,
                     parentMessagePreview = if (parentMessageId == messageId) placeholder else parentMessagePreview,
                     parentRetracted = parentRetracted || parentMessageId == messageId,
                     latestReplies =
@@ -15951,6 +15985,7 @@ private fun InboxItem.activityUnreadAnchor(): MessageId? =
                         lastMessageSenderAvatarWireValue = null,
                         latestDelegatedBy = null,
                         latestHiddenForMe = true,
+                        latestMessageArtifactIds = emptyList(),
                     )
                 } else {
                     this
@@ -15971,6 +16006,7 @@ private fun InboxItem.activityUnreadAnchor(): MessageId? =
                         latestActivitySenderAvatarWireValue = if (hideLatest) null else latestActivitySenderAvatarWireValue,
                         latestDelegatedBy = if (hideLatest) null else latestDelegatedBy,
                         latestHiddenForMe = latestHiddenForMe || hideLatest,
+                        latestMessageArtifactIds = if (hideLatest) emptyList() else latestMessageArtifactIds,
                         parentMessagePreview = if (hideParent) "" else parentMessagePreview,
                         hiddenForMe = hiddenForMe || hideParent,
                         latestReplies = latestReplies.filterNot { it.messageId == messageId.value },

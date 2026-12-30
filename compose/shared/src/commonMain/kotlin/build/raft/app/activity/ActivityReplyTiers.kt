@@ -87,16 +87,16 @@ private var SemanticsPropertyReceiver.activityReplyTierTimeShown by ActivityRepl
 private const val ActivityReplyTierAvatarInlineId = "activity-reply-tier-avatar"
 private val ActivityReplyTiersTopGap = 2.dp
 // Line 2's inline sender face is 19dp (center 9.5dp); a 1.5dp guide starts at 9.5 - 0.75 = 8.75dp.
-private val ActivityReplyTiersStartInset = 8.75.dp
-private val ActivityReplyTierMinHeight = 22.dp
-private val ActivityReplyTierContentStartPad = 15.dp
-private val ActivityReplyTierGuideStroke = 1.5.dp
+internal val ActivityReplyTiersStartInset = 8.75.dp
+internal val ActivityReplyTierMinHeight = 22.dp
+internal val ActivityReplyTierContentStartPad = 15.dp
+internal val ActivityReplyTierGuideStroke = 1.5.dp
 private val ActivityReplyTierGuideBranchWidth = 10.dp
 private val ActivityReplyTierGuideTopOverlap = 2.dp
 private val ActivityReplyTierGuideElbowRadius = 6.dp
-private val ActivityReplyTierFaceSize = 14.dp
-private val ActivityReplyTierFaceGap = 4.dp
-private val ActivityReplyTierTimeGap = 8.dp
+internal val ActivityReplyTierFaceSize = 14.dp
+internal val ActivityReplyTierFaceGap = 4.dp
+internal val ActivityReplyTierTimeGap = 8.dp
 
 /** "N earlier replies" spec above the reply tiers (`botiverse/slock#19414` `ActivityReplyTiers.tsx`). */
 internal sealed interface ActivityReplyTiersMoreSpec {
@@ -248,15 +248,45 @@ internal fun buildActivityReplyTierText(
     }
 
 /**
- * Draws the tree guide down the leading edge of a reply-tier node (`botiverse/slock#19414`
- * `ActivityReplyTiers.tsx` `NODE_CLASS`):
- * - Non-last nodes draw a full vertical spine + a horizontal 10dp branch at midY.
- * - The last node draws a single rounded L-elbow (6dp corner radius) from top to midY → 10dp branch.
- * The line colour is translucent, so no two strokes may cover the same pixels: only the [isFirst]
- * node reaches 2dp up to meet the row above, and spine + branch are one path stroked once.
- * (#customer-support:#479: darker spots where the strokes overlapped.)
+/**
+ * Shared 3-line budget for replies + Artifacts under a channel/DM row (`raft-design#1747` / `#533`):
+ * - 0 Artifacts: up to 2 replies + optional "N earlier replies"
+ * - 1 Artifact + <= 2 replies: 2 replies + 1 Artifact (no "1 earlier reply" line!)
+ * - 1 Artifact + >= 3 replies: "N earlier replies" + newest reply + 1 Artifact
+ * - >= 2 Artifacts: newest reply + "N more Artifacts updated" + newest Artifact (hide reply-more)
  */
-private fun Modifier.drawReplyTierGuide(color: Color, isFirst: Boolean, isLast: Boolean): Modifier =
+internal data class ActivityReplyArtifactBudget(
+    val maxReplies: Int,
+    val hideReplyMoreLine: Boolean,
+)
+
+internal fun activityReplyAndArtifactBudget(
+    replyCount: Int,
+    artifactCount: Int,
+): ActivityReplyArtifactBudget =
+    when {
+        artifactCount <= 0 -> ActivityReplyArtifactBudget(maxReplies = 2, hideReplyMoreLine = false)
+        artifactCount == 1 && replyCount <= 2 -> ActivityReplyArtifactBudget(maxReplies = 2, hideReplyMoreLine = false)
+        artifactCount == 1 -> ActivityReplyArtifactBudget(maxReplies = 1, hideReplyMoreLine = false)
+        else -> ActivityReplyArtifactBudget(maxReplies = 1, hideReplyMoreLine = true)
+    }
+
+/**
+ * Draws the tree guide down the leading edge of a reply-tier or Artifact-tier node (`botiverse/slock#19414`,
+ * `#20319`):
+ * - Non-last nodes (or last node when [continueBelow] is true) draw a full vertical spine + a
+ *   horizontal 10dp branch at midY.
+ * - The last node (when [continueBelow] is false) draws a single rounded L-elbow (6dp corner radius)
+ *   from top to midY -> 10dp branch.
+ * Only the [isFirst] node reaches 2dp up to meet the row above, and spine + branch are one path
+ * stroked once so translucent strokes never double-paint at the junction.
+ */
+internal fun Modifier.drawActivityTreeGuide(
+    color: Color,
+    isFirst: Boolean,
+    isLast: Boolean,
+    continueBelow: Boolean = false,
+): Modifier =
     drawWithCache {
         val strokePx = ActivityReplyTierGuideStroke.toPx()
         val topY = if (isFirst) -ActivityReplyTierGuideTopOverlap.toPx() else 0f
@@ -265,7 +295,7 @@ private fun Modifier.drawReplyTierGuide(color: Color, isFirst: Boolean, isLast: 
         val isRtl = layoutDirection == LayoutDirection.Rtl
         val lineX = if (isRtl) size.width - strokePx / 2f else strokePx / 2f
         val branchEnd = if (isRtl) size.width - branchWidth else branchWidth
-        if (isLast) {
+        if (isLast && !continueBelow) {
             val radius = minOf(
                 ActivityReplyTierGuideElbowRadius.toPx(),
                 abs(branchEnd - lineX),
@@ -284,8 +314,6 @@ private fun Modifier.drawReplyTierGuide(color: Color, isFirst: Boolean, isLast: 
                 drawPath(path = elbowPath, color = color, style = stroke)
             }
         } else {
-            // Spine and branch in ONE path, stroked once: the junction is painted a single time
-            // (no darker dot) and there is no seam at fractional densities.
             val guidePath =
                 Path().apply {
                     moveTo(lineX, topY)
@@ -301,26 +329,60 @@ private fun Modifier.drawReplyTierGuide(color: Color, isFirst: Boolean, isLast: 
     }
 
 /**
+ * Draws a straight vertical tree spine with no branch (used on "N more Artifacts updated" when a
+ * guided Artifact line sits directly below it, `raft-design#1747`).
+ */
+internal fun Modifier.drawActivityTreeVerticalPass(
+    color: Color,
+    isFirst: Boolean,
+): Modifier =
+    drawWithCache {
+        val strokePx = ActivityReplyTierGuideStroke.toPx()
+        val topY = if (isFirst) -ActivityReplyTierGuideTopOverlap.toPx() else 0f
+        val isRtl = layoutDirection == LayoutDirection.Rtl
+        val lineX = if (isRtl) size.width - strokePx / 2f else strokePx / 2f
+        val passPath =
+            Path().apply {
+                moveTo(lineX, topY)
+                lineTo(lineX, size.height)
+            }
+        val stroke = Stroke(width = strokePx, cap = StrokeCap.Butt)
+        onDrawBehind {
+            drawPath(path = passPath, color = color, style = stroke)
+        }
+    }
+
+/**
  * The tiered replies under a channel or DM row's latest message (`#wg-mobile-sync:#561`,
- * `#proj-workspace:#528`, `botiverse/slock#19414`/`#19417`): optional `"N earlier replies"` node,
- * optional `previous` reply tier, and the `latest` reply tier, joined to line 2's sender face by
- * a 1.5dp tree guide with a rounded elbow on the last tier.
+ * `#proj-workspace:#528`, `botiverse/slock#19414`/`#19417`/`#20319`): optional `"N earlier replies"`
+ * node, optional `previous` reply tier, and the `latest` reply tier, joined to line 2's sender face
+ * by a 1.5dp tree guide with a rounded elbow on the last tier (or continuing straight down into
+ * linked Artifacts when [continueGuide] is true).
  */
 @Composable
 internal fun ActivityReplyTiers(
     replyTiers: ActivityConversationReplyTiers,
     timeContext: RaftTimeContext?,
     dated: Boolean = false,
+    rowTime: String? = null,
+    maxReplies: Int = 2,
+    hideMoreLine: Boolean = false,
+    continueGuide: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
+    val showPrevious = maxReplies >= 2 && replyTiers.previous != null
     val moreSpec =
-        remember(replyTiers.replies.count, replyTiers.previous != null) {
-            activityReplyTiersMoreSpec(
-                count = replyTiers.replies.count,
-                hasPrevious = replyTiers.previous != null,
-            )
+        remember(replyTiers.replies.count, showPrevious, hideMoreLine) {
+            if (hideMoreLine) {
+                null
+            } else {
+                activityReplyTiersMoreSpec(
+                    count = replyTiers.replies.count,
+                    hasPrevious = showPrevious,
+                )
+            }
         }
     val moreText =
         when (moreSpec) {
@@ -334,6 +396,7 @@ internal fun ActivityReplyTiers(
                     stringResource(Res.string.activity_reply_tiers_more_many, moreSpec.count)
                 }
         }
+    val anyShownUnread = replyTiers.latest.unread || (showPrevious && replyTiers.previous?.unread == true)
     Column(
         modifier =
             modifier
@@ -341,7 +404,7 @@ internal fun ActivityReplyTiers(
                 .padding(top = ActivityReplyTiersTopGap, start = ActivityReplyTiersStartInset)
                 .testTag(ActivityReplyTiersTag)
                 .semantics {
-                    activityReplyTiersUnread = replyTiers.anyUnread
+                    activityReplyTiersUnread = anyShownUnread
                     if (moreText != null) activityReplyTiersMoreText = moreText
                 },
     ) {
@@ -351,7 +414,7 @@ internal fun ActivityReplyTiers(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = ActivityReplyTierMinHeight)
-                        .drawReplyTierGuide(color = colors.lineSeam, isFirst = true, isLast = false)
+                        .drawActivityTreeGuide(color = colors.lineSeam, isFirst = true, isLast = false, continueBelow = continueGuide)
                         .padding(start = ActivityReplyTierContentStartPad)
                         .testTag(ActivityReplyTiersMoreTag),
                 verticalAlignment = Alignment.CenterVertically,
@@ -369,23 +432,29 @@ internal fun ActivityReplyTiers(
                 )
             }
         }
-        replyTiers.previous?.let { previousTier ->
-            ActivityReplyTierRow(
-                tier = previousTier,
-                joint = replyTiers.joint,
-                isFirst = moreText == null,
-                isLast = false,
-                timeContext = timeContext,
-                dated = dated,
-            )
+        if (showPrevious) {
+            replyTiers.previous?.let { previousTier ->
+                ActivityReplyTierRow(
+                    tier = previousTier,
+                    joint = replyTiers.joint,
+                    isFirst = moreText == null,
+                    isLast = false,
+                    continueBelow = continueGuide,
+                    timeContext = timeContext,
+                    dated = dated,
+                    rowTime = rowTime,
+                )
+            }
         }
         ActivityReplyTierRow(
             tier = replyTiers.latest,
             joint = replyTiers.joint,
-            isFirst = moreText == null && replyTiers.previous == null,
+            isFirst = moreText == null && !showPrevious,
             isLast = true,
+            continueBelow = continueGuide,
             timeContext = timeContext,
             dated = dated,
+            rowTime = rowTime,
         )
     }
 }
@@ -396,8 +465,10 @@ private fun ActivityReplyTierRow(
     joint: Boolean,
     isFirst: Boolean,
     isLast: Boolean,
+    continueBelow: Boolean,
     timeContext: RaftTimeContext?,
     dated: Boolean = false,
+    rowTime: String? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -474,7 +545,7 @@ private fun ActivityReplyTierRow(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = ActivityReplyTierMinHeight)
-                .drawReplyTierGuide(color = colors.lineSeam, isFirst = isFirst, isLast = isLast)
+                .drawActivityTreeGuide(color = colors.lineSeam, isFirst = isFirst, isLast = isLast, continueBelow = continueBelow)
                 .padding(start = ActivityReplyTierContentStartPad)
                 .testTag(ActivityReplyTierTag)
                 .semantics {
@@ -498,28 +569,33 @@ private fun ActivityReplyTierRow(
             createdAt = reply.createdAt,
             timeContext = timeContext,
             dated = dated,
+            rowTime = rowTime,
             modifier = Modifier.padding(start = ActivityReplyTierTimeGap),
         )
     }
 }
 
 @Composable
-private fun ActivityReplyTierTime(
+internal fun ActivityReplyTierTime(
     createdAt: String,
     timeContext: RaftTimeContext?,
     dated: Boolean = false,
+    rowTime: String? = null,
+    tag: String = ActivityReplyTierTimeTag,
     modifier: Modifier = Modifier,
 ) {
     val effectiveContext = currentRaftTimeContext(timeContext)
-    val rowTime = activityRowTime(createdAt, effectiveContext) ?: return
-    val shownLabel = rowTime.shownLabel(dated = dated)
-    val words = rowTime.words()
+    val rowTimeValue = activityRowTime(createdAt, effectiveContext) ?: return
+    val effectiveDated =
+        dated || (rowTime != null && !isSameActivityCalendarDay(createdAt, rowTime, effectiveContext))
+    val shownLabel = rowTimeValue.shownLabel(dated = effectiveDated)
+    val words = rowTimeValue.words()
     RaftText(
         text = shownLabel,
         modifier =
             modifier
                 .widthIn(max = 96.dp)
-                .testTag(ActivityReplyTierTimeTag)
+                .testTag(tag)
                 .clearAndSetSemantics {
                     contentDescription = words
                     activityReplyTierTimeShown = shownLabel

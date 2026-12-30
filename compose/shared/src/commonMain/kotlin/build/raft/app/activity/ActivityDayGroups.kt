@@ -94,6 +94,26 @@ private fun activityLocalEpochDay(epochMillis: Long, localOffsetMinutes: Int): L
     floorDiv(epochMillis + localOffsetMinutes * MillisPerMinute, MillisPerDay)
 
 /**
+ * Whether [a] and [b] fall on the same local calendar day in [timeContext]
+ * (web `isSameCalendarDay` in `timeFormatting.ts`, raft-design `#1747`): returns true when either
+ * timestamp or [timeContext] is missing/unparseable so older clock times only promote to short
+ * dates when a cross-day difference is confirmed.
+ */
+internal fun isSameActivityCalendarDay(
+    a: String?,
+    b: String?,
+    timeContext: RaftTimeContext?,
+): Boolean {
+    val context = timeContext ?: return true
+    val now = context.nowEpochMillis ?: return true
+    val nowOffset = context.offsetMinutesAt(now)
+    val aMs = parseRaftTimestampEpochMillisOrNull(a, nowOffset) ?: return true
+    val bMs = parseRaftTimestampEpochMillisOrNull(b, nowOffset) ?: return true
+    return activityLocalEpochDay(aMs, context.offsetMinutesAt(aMs)) ==
+        activityLocalEpochDay(bMs, context.offsetMinutesAt(bMs))
+}
+
+/**
  * Generic day grouping preserving the presented order (also used by Activity's "To answer" list,
  * web `groupRowsByDay` in `activityDayGroups.ts`): one heading per day that has rows, in order,
  * without ever repeating a heading; rows with no readable time stay where they are.

@@ -597,6 +597,15 @@ const val RECAP_2026_FEATURE_FLAG_KEY: String = "recap_2026_v0"
 const val ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY: String = "activity_reply_line_v0"
 
 /**
+ * Activity Artifact tree grouping (`#wg-mobile-sync:#640`, `#proj-workspace:#533`,
+ * botiverse/slock `#20319`, `ACTIVITY_ARTIFACT_TREE_FLAG_KEY`): attaches conversation-homed
+ * Artifact news directly under its parent conversation row (DM, channel, or followed thread/task).
+ * Per server, default OFF (unresolved or missing evaluates false; non-last-known). When OFF or
+ * loading, Activity renders flat rows unchanged with zero extra grouping work.
+ */
+const val ACTIVITY_ARTIFACT_TREE_FEATURE_FLAG_KEY: String = "activity_artifact_tree_v0"
+
+/**
  * Grouped Agent Profile v2 (`#wg-mobile-sync:#557`, `#triage:#884`, botiverse/slock
  * `#19341`/`#19353`/`#19358`/`#19365`/`#19389`/`#19395`): per server, default OFF (unresolved or
  * missing evaluates false; non-last-known). When OFF or loading, the existing tabbed agent profile
@@ -780,6 +789,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY,
     // Activity 1-line latest reply preview under channel/DM rows (#wg-mobile-sync:#556, slock #19378/#19397, default OFF).
     ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY,
+    // Activity Artifact tree grouping under parent conversation rows (#wg-mobile-sync:#640, #proj-workspace:#533, slock #20319, default OFF).
+    ACTIVITY_ARTIFACT_TREE_FEATURE_FLAG_KEY,
     // Grouped Agent Profile v2 (#wg-mobile-sync:#557, slock #19341-#19395, default OFF).
     AGENT_PROFILE_V2_FEATURE_FLAG_KEY,
     // Client-side H.264 video send compression (#wg-mobile-sync:#545, #raft-architecture:#85, default OFF).
@@ -1624,6 +1635,14 @@ class SharedServerFeatureFlags(
      */
     fun isActivityReplyLineEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY)
+
+    /**
+     * Activity Artifact tree grouping (`#wg-mobile-sync:#640`, `#proj-workspace:#533`,
+     * botiverse/slock `#20319`, `ACTIVITY_ARTIFACT_TREE_FLAG_KEY`): per server, default OFF
+     * (unresolved or missing evaluates false).
+     */
+    fun isActivityArtifactTreeEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, ACTIVITY_ARTIFACT_TREE_FEATURE_FLAG_KEY)
 
     /**
      * Grouped Agent Profile v2 (`#wg-mobile-sync:#557`, botiverse/slock `agent_profile_v2`,
