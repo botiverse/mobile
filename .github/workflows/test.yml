@@ -1702,8 +1702,9 @@ jobs:
 
       - name: Test adaptive editor snapshots (UIKit)
         if: ${{ needs.plan.outputs.run_ios_tests == 'true' }}
-        # Both XCTest steps: a normal run takes 6-9 min; 35 leaves room for one hang plus the
-        # script's retry, so a hung run fails its step instead of using up the job's 150 min.
+        # Both XCTest steps: a normal run takes 6-9 min; the retry wrapper caps each attempt at
+        # 18 min and resets CoreSimulator before retrying once, fitting inside 35 min so a hung
+        # run either recovers cleanly or fails its step instead of using up the job's 150 min.
         timeout-minutes: 35
         working-directory: compose/iosApp
         run: |
@@ -1782,13 +1783,29 @@ jobs:
             RaftIosShareSuggestionsHostTests \
             RaftIosToastOverlayTests
 
-      # A step's timeout does not stop its xcodebuild or the retry script (#proj-mobile-release:#80):
-      # left running, they would take the runner's CPU from the step below.
+      # A step's timeout does not stop its xcodebuild or the retry script (#proj-mobile-release:#80),
+      # and a timed-out XCTest run can leave CoreSimulatorService wedged so `Run shared iosTest`
+      # hangs in `xcrun simctl list` until the 150-min job limit (#proj-mobile:#784).
       - name: Stop XCTests left running by a timeout
         if: ${{ failure() && needs.plan.outputs.run_ios_tests == 'true' }}
+        timeout-minutes: 3
         run: |
-          pkill -9 -f xctest_retry_on_runner_hang || true
+          pkill -9 -f '[x]ctest_retry_on_runner_hang' || true
           pkill -9 -x xcodebuild || true
+          python3 - <<'PY' || true
+          import os, signal, subprocess
+          proc = subprocess.Popen(["xcrun", "simctl", "shutdown", "all"], start_new_session=True)
+          try:
+              proc.wait(timeout=20)
+          except subprocess.TimeoutExpired:
+              try:
+                  os.killpg(proc.pid, signal.SIGKILL)
+              except ProcessLookupError:
+                  pass
+              proc.wait()
+          PY
+          killall -9 Simulator com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
+          sleep 2
 
       # compose/shared/src/iosTest used to be compiled only. Run the iOS-specific classes
       # (*IosTest / *IosSmokeTest) on a simulator; commonTest already runs on the JVM in the
@@ -1798,6 +1815,7 @@ jobs:
       - name: Run shared iosTest on the simulator
         working-directory: compose
         if: ${{ !cancelled() && needs.plan.outputs.run_ios_tests == 'true' }}
+        timeout-minutes: 45
         run: |
           set -uo pipefail
           device_id=$(xcrun simctl list devices available -j | SDK="$(xcrun --sdk iphonesimulator --show-sdk-version)" python3 -c 'import json,os,re,sys; v=lambda s: tuple(int(p) for p in re.findall(r"\d+", s)); rs=sorted(((v(k.rsplit(".iOS-", 1)[1]), k, vs) for k, vs in json.load(sys.stdin)["devices"].items() if ".iOS-" in k), key=lambda t: t[0], reverse=True); rs=[t for t in rs if t[0] <= v(os.environ["SDK"])] or rs; ds=[(k, x) for _, k, vs in rs for x in vs if "iPhone" in x["name"]]; k, x=next((d for d in ds if "Duo" not in d[1]["name"]), ds[0]); print(x["name"], k, file=sys.stderr); print(x["udid"])')
