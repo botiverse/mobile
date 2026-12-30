@@ -18,6 +18,7 @@ import build.raft.app.members.MembersAgentDetailTab
 import build.raft.app.members.profilev2.rememberAgentProfileV2Flag
 import build.raft.app.members.reminders.agentProfileAccessOf
 import build.raft.app.members.reminders.canOpenAgentReminders
+import build.raft.app.members.reminders.canReadAgentActivity
 import build.raft.app.members.reminders.rememberReminderForbidden
 import build.raft.app.members.reminders.rememberReminderRunsFlag
 import build.raft.app.members.serverOrderKey
@@ -40,6 +41,8 @@ internal class ThreadReminderNoticeHost(
     val canEditAgents: Boolean,
     val findAgent: (agentId: String) -> MemberProfile?,
     val onOpenReminder: (ownerAgentId: String, reminderId: String) -> Unit,
+    val readOnlyProjection: Boolean = false,
+    val onOpenAgentActivity: (agentId: String) -> Unit = {},
 )
 
 internal val LocalThreadReminderNoticeHost = compositionLocalOf<ThreadReminderNoticeHost?> { null }
@@ -56,9 +59,13 @@ internal fun rememberThreadReminderNoticeHost(
     threadServerMembersEntry: SharedServerMembersEntry,
 ): ThreadReminderNoticeHost {
     val pager = LocalActivity.current.getPager() as Pager
-    val effectiveServerId =
-        headerProjectionServerId?.value?.trim()?.takeIf { it.isNotEmpty() }
-            ?: currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanProjectionServerId = headerProjectionServerId?.value?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanCurrentServerId = currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+    val readOnlyProjection =
+        cleanProjectionServerId != null &&
+            cleanCurrentServerId != null &&
+            cleanProjectionServerId != cleanCurrentServerId
+    val effectiveServerId = cleanProjectionServerId ?: cleanCurrentServerId
     val environmentId = sharedStores.apiEnvironmentStore.current().apiBaseUrl
     val currentUserId = currentSession?.user?.id
     val reminderRunsEnabled =
@@ -95,6 +102,7 @@ internal fun rememberThreadReminderNoticeHost(
         agentProfileV2Enabled,
         currentUserId,
         effectiveServerId,
+        readOnlyProjection,
         canEditAgents,
         threadServerMembersEntry,
         renderedThread,
@@ -107,6 +115,7 @@ internal fun rememberThreadReminderNoticeHost(
             currentUserId = currentUserId,
             currentServerId = effectiveServerId,
             canEditAgents = canEditAgents,
+            readOnlyProjection = readOnlyProjection,
             findAgent = { agentId ->
                 val clean = agentId.trim()
                 if (clean.isEmpty()) {
@@ -142,6 +151,29 @@ internal fun rememberThreadReminderNoticeHost(
                     )
                 }
             },
+            onOpenAgentActivity = { agentId ->
+                val identity =
+                    MemberDetailIdentity(
+                        memberId = MemberId(agentId),
+                        kind = MemberKind.Agent,
+                        sourceServerId = effectiveServerId?.let(::ServerId),
+                    )
+                val pageData = renderedThread.toThreadMemberDetailPageData(identity)
+                if (pageData != null) {
+                    pageData.put("initialAgentTab", MembersAgentDetailTab.Activity.serverOrderKey)
+                    pager.openRaftPage(
+                        pageName = MEMBER_DETAIL_PAGE,
+                        pageData =
+                            pageData.withRaftConversationServer(
+                                effectiveServerId ?: storeScope.conversationServerId ?: storeScope.initialServerId
+                            ),
+                        storeScopeOverride = storeScope,
+                        onMissingScope = {
+                            bridge.logWarn("thread_turn_refused_logs_open_skip reason=missing_shell_scope agentId=$agentId")
+                        },
+                    )
+                }
+            },
         )
     }
 }
@@ -169,5 +201,31 @@ internal fun rememberReminderNoticeLinkAction(
     if (!canOpenAgentReminders(access)) return null
     return remember(host, subject) {
         { host.onOpenReminder(subject.ownerAgentId, subject.reminderId) }
+    }
+}
+
+/**
+ * Evaluates whether a viewer may see the manager-only `turnId · View logs` suffix on a
+ * `systemSubtype: "agent.turn_refused"` notice (`botiverse/slock#20323` `SystemNoticeTurnRefusedSuffix.tsx`).
+ * Call ONLY when a system message carries a [SystemNoticeSubject.AgentTurnRefused].
+ */
+@Composable
+internal fun rememberTurnRefusedManagerSuffixAction(
+    subject: SystemNoticeSubject.AgentTurnRefused,
+): (() -> Unit)? {
+    val host = LocalThreadReminderNoticeHost.current ?: return null
+    if (host.readOnlyProjection) return null
+    val currentServerId = host.currentServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val agent = host.findAgent(subject.agentId) ?: return null
+    val access =
+        agentProfileAccessOf(
+            agent = agent,
+            currentUserId = host.currentUserId,
+            currentServerId = currentServerId,
+            editAgents = host.canEditAgents,
+        )
+    if (!canReadAgentActivity(access)) return null
+    return remember(host, subject.agentId) {
+        { host.onOpenAgentActivity(subject.agentId) }
     }
 }

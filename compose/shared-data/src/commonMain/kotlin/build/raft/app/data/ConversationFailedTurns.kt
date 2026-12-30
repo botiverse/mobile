@@ -4,6 +4,7 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.AgentFailedTurnAuthKind
 import build.raft.app.model.AgentFailedTurnFailureClass
 import build.raft.app.model.AgentFailedTurnNotice
+import build.raft.app.model.AgentFailedTurnRefusalCategory
 import build.raft.app.model.AgentTurnFailedCleared
 import build.raft.app.model.AgentTurnFailedUpdated
 import build.raft.app.model.ChannelId
@@ -12,7 +13,6 @@ import build.raft.app.model.MessageId
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.ServerId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
-import build.raft.app.reportUnknownTypeDropped
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -206,9 +206,12 @@ private val failedTurnJson = Json {
     val createdAt = obj.requiredNonBlankString("createdAt") ?: return null
     val failureClassRaw = obj.requiredNonBlankString("failureClass") ?: return null
     val failureClass =
-        AgentFailedTurnFailureClass.fromWireOrNull(failureClassRaw) ?: run {
-            reportUnknownTypeDropped("realtime_agent_turn_failed", "failureClass", failureClassRaw)
-            return null
+        AgentFailedTurnFailureClass.fromWireOrNull(failureClassRaw) ?: AgentFailedTurnFailureClass.Unknown
+    val refusalCategory =
+        if (failureClass == AgentFailedTurnFailureClass.ModelRefusedError) {
+            AgentFailedTurnRefusalCategory.fromWireOrNull(obj.optionalNonBlankStringOrNull("refusalCategory"))
+        } else {
+            null
         }
     val partialOutput = obj.requiredBoolean("partialOutput") ?: return null
     val canRetry = obj.requiredBoolean("canRetry") ?: return null
@@ -232,6 +235,7 @@ private val failedTurnJson = Json {
         channelId = ChannelId(channelId),
         parentMessageId = parentMessageId?.let(::MessageId),
         failureClass = failureClass,
+        refusalCategory = refusalCategory,
         resetsAt = resetsAt,
         partialOutput = partialOutput,
         canRetry = canRetry,
@@ -1015,7 +1019,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
      * if the flag is OFF, or if this `turnId` has already been requested/loaded.
      */
     fun loadRawDetailIfManager(serverId: String, notice: AgentFailedTurnNotice) {
-        if (!notice.canManage) return
+        if (!notice.canManage || notice.failureClass == AgentFailedTurnFailureClass.ModelRefusedError) return
         val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         if (!isEnabledForServer(cleanServer)) return
         val turnId = notice.turnId

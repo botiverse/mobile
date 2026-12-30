@@ -49,6 +49,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -107,6 +109,7 @@ import build.raft.designsystem.theme.RaftTheme
 private val ThreadSystemMessageTimeColor: Color get() = RaftColor.TextBlack.copy(alpha = 0.4f)
 private val ThreadSystemMessageBodyColor: Color get() = RaftColor.TextBlack.copy(alpha = 0.5f)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ThreadSystemMessageRow(
     message: RaftThreadMessageItem,
@@ -186,17 +189,24 @@ internal fun ThreadSystemMessageRow(
                 else -> message.systemContentSummary()
             }
         }
-    val reminderSubject =
+    val noticeSubject =
         remember(localizedNotice?.subject, message.metadata, message.isSystemMessage()) {
-            val candidate =
-                localizedNotice?.subject
-                    ?: if (message.isSystemMessage()) systemNoticeSubjectOf(message.metadata) else null
-            candidate as? SystemNoticeSubject.Reminder
+            localizedNotice?.subject
+                ?: if (message.isSystemMessage()) systemNoticeSubjectOf(message.metadata) else null
         }
+    val reminderSubject = noticeSubject as? SystemNoticeSubject.Reminder
     // Mount reminder-notice observers only when the notice actually names a reminder (web SystemNoticeReminderLink).
     val openReminderNotice: (() -> Unit)? =
         if (reminderSubject != null) {
             rememberReminderNoticeLinkAction(reminderSubject)
+        } else {
+            null
+        }
+    val turnRefusedSubject = (noticeSubject as? SystemNoticeSubject.AgentTurnRefused)?.takeIf { onOpenMember != null }
+    // Mount turn-refused manager suffix only on live conversation rows (never share images) carrying agent_turn_refused.
+    val openTurnRefusedLogs: (() -> Unit)? =
+        if (turnRefusedSubject != null) {
+            rememberTurnRefusedManagerSuffixAction(turnRefusedSubject)
         } else {
             null
         }
@@ -266,6 +276,57 @@ internal fun ThreadSystemMessageRow(
                 style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor, textAlign = TextAlign.Center),
                 modifier = Modifier.weight(1f, fill = false).testTag(if (openReminderNotice != null) "system-notice-reminder-link" else "system-notice-agent-page-link"),
             )
+        } else if (turnRefusedSubject != null && openTurnRefusedLogs != null) {
+            val quoteFamily = rememberRaftQuoteFamily()
+            val styledBody = remember(systemBody, quoteFamily) { withRaftQuoteGlyphs(systemBody, quoteFamily) }
+            val shortTurnId = remember(turnRefusedSubject.turnId) { turnRefusedSubject.turnId.take(8) }
+            val viewLogsLabel = stringResource(Res.string.thread_failed_turn_action_view_logs)
+            FlowRow(
+                modifier = Modifier.weight(1f, fill = false),
+                horizontalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = styledBody,
+                    style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
+                    color = ThreadSystemMessageBodyColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = Int.MAX_VALUE,
+                    overflow = TextOverflow.Clip,
+                )
+                Row(
+                    modifier = Modifier.testTag("system-notice-turn-refused-manager"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "\u00a0· ",
+                        style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
+                        color = ThreadSystemMessageBodyColor,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = shortTurnId,
+                        style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor, fontFamily = RaftMonoFamily),
+                        color = ThreadSystemMessageBodyColor,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("system-notice-turn-refused-turn-id"),
+                    )
+                    Text(
+                        text = "\u00a0· ",
+                        style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
+                        color = ThreadSystemMessageBodyColor,
+                        maxLines = 1,
+                    )
+                    RaftTextLink(
+                        text = viewLogsLabel,
+                        onClick = openTurnRefusedLogs,
+                        variant = RaftTextLinkVariant.Muted,
+                        style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
+                        maxLines = 1,
+                        modifier = Modifier.testTag("system-notice-turn-refused-view-logs"),
+                    )
+                }
+            }
         } else {
             // Web paints U+0022 from its quote face (Space Grotesk's reads as a closing quote).
             val quoteFamily = rememberRaftQuoteFamily()

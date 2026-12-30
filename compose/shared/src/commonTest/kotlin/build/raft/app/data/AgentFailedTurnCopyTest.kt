@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.model.AgentFailedTurnAuthKind
 import build.raft.app.model.AgentFailedTurnFailureClass
 import build.raft.app.model.AgentFailedTurnNotice
+import build.raft.app.model.AgentFailedTurnRefusalCategory
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.ServerId
@@ -78,6 +79,7 @@ class AgentFailedTurnCopyTest {
         providerName: String? = "Claude",
         runtimeName: String? = "Claude Code",
         authKind: AgentFailedTurnAuthKind? = null,
+        refusalCategory: AgentFailedTurnRefusalCategory? = null,
     ) = AgentFailedTurnNotice(
         turnId = "turn-1",
         agentId = MemberId("agent-1"),
@@ -94,6 +96,7 @@ class AgentFailedTurnCopyTest {
         runtimeName = runtimeName,
         authKind = authKind,
         createdAt = "2026-12-02T10:00:00.000Z",
+        refusalCategory = refusalCategory,
     )
 
     @Test
@@ -330,5 +333,77 @@ class AgentFailedTurnCopyTest {
             )
         assertEquals("Niko couldn't reply: its usage is used up.", clearedFormatted.sentence)
         assertEquals(FailedTurnActionKind.Retry, clearedFormatted.action)
+    }
+
+    @Test
+    fun formatsModelRefusedErrorAndUnknownFallbackNotices() {
+        val managerGeneral =
+            formatFailedTurnNotice(
+                strings = enStrings,
+                notice =
+                    notice(
+                        failureClass = AgentFailedTurnFailureClass.ModelRefusedError,
+                        canRetry = true, // guarded even if server erroneously sent true
+                        canManage = true,
+                    ),
+                agentName = "Niko",
+                nowMs = 0L,
+            )
+        assertEquals("Niko couldn't reply: blocked by the model's safety check.", managerGeneral.sentence)
+        assertEquals(FailedTurnActionKind.ViewLogs, managerGeneral.action)
+        assertEquals("View logs", managerGeneral.actionLabel)
+        assertFalse(managerGeneral.showViewLogs)
+        assertNull(managerGeneral.othersHint)
+
+        val memberCyber =
+            formatFailedTurnNotice(
+                strings = enStrings,
+                notice =
+                    notice(
+                        failureClass = AgentFailedTurnFailureClass.ModelRefusedError,
+                        refusalCategory = AgentFailedTurnRefusalCategory.Cyber,
+                        partialOutput = true,
+                        canRetry = false,
+                        canManage = false,
+                        managerDisplayName = "Alice",
+                    ),
+                agentName = "Niko",
+                nowMs = 0L,
+            )
+        assertEquals("Niko stopped before finishing: blocked by a cybersecurity safety check.", memberCyber.sentence)
+        assertNull(memberCyber.action)
+        assertNull(memberCyber.actionLabel)
+        assertFalse(memberCyber.showViewLogs)
+        assertNull(memberCyber.othersHint)
+
+        val bioRefused =
+            formatFailedTurnNotice(
+                strings = enStrings,
+                notice =
+                    notice(
+                        failureClass = AgentFailedTurnFailureClass.ModelRefusedError,
+                        refusalCategory = AgentFailedTurnRefusalCategory.Bio,
+                        canManage = false,
+                    ),
+                agentName = "Niko",
+                nowMs = 0L,
+            )
+        assertEquals("Niko couldn't reply: blocked by a biosecurity safety check.", bioRefused.sentence)
+        assertNull(bioRefused.action)
+
+        val unknownFallback =
+            formatFailedTurnNotice(
+                strings = enStrings,
+                notice =
+                    notice(
+                        failureClass = AgentFailedTurnFailureClass.Unknown,
+                        canRetry = false,
+                        canManage = false,
+                    ),
+                agentName = "Niko",
+                nowMs = 0L,
+            )
+        assertEquals("Niko couldn't reply: something went wrong.", unknownFallback.sentence)
+        assertNull(unknownFallback.action)
     }
 }

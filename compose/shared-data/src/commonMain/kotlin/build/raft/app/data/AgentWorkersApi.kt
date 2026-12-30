@@ -746,6 +746,8 @@ private data class AgentWorkerStopResponseDto(
         val reason: AgentWorkerEndReason,
         val stoppedBy: String? = null,
         val waitingOn: String? = null,
+        val failureClass: String? = null,
+        val refusalCategory: build.raft.app.model.AgentFailedTurnRefusalCategory? = null,
         val note: String? = null,
         val handedBack: Int = 0,
         val durationMs: Long = 0L,
@@ -1197,6 +1199,8 @@ private data class EndedEventDataDto(
     val reason: String? = null,
     val stoppedBy: String? = null,
     val waitingOn: String? = null,
+    val failureClass: String? = null,
+    val refusalCategory: String? = null,
     val note: String? = null,
     val handedBack: Int? = null,
     val durationMs: Long? = null,
@@ -1363,10 +1367,26 @@ private data class AgentWorkerTimelineEventDto(
                         val reason = AgentWorkerEndReason.fromWireOrOther(dto.reason) ?: return null
                         val handedBack = dto.handedBack?.takeIf { it >= 0 } ?: 0
                         val durationMs = dto.durationMs?.takeIf { it >= 0L } ?: 0L
+                        val failureClass =
+                            if (reason == AgentWorkerEndReason.TurnFailed &&
+                                dto.failureClass?.trim() == build.raft.app.model.AgentFailedTurnFailureClass.ModelRefusedError.wireValue
+                            ) {
+                                build.raft.app.model.AgentFailedTurnFailureClass.ModelRefusedError.wireValue
+                            } else {
+                                null
+                            }
+                        val refusalCategory =
+                            if (failureClass != null) {
+                                build.raft.app.model.AgentFailedTurnRefusalCategory.fromWireOrNull(dto.refusalCategory?.trim())
+                            } else {
+                                null
+                            }
                         AgentWorkerTimelineEventData.Ended(
                             reason = reason,
                             stoppedBy = dto.stoppedBy?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() },
                             waitingOn = dto.waitingOn?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() },
+                            failureClass = failureClass,
+                            refusalCategory = refusalCategory,
                             note = dto.note?.trim()?.takeIf { it.isNotEmpty() },
                             handedBack = handedBack,
                             durationMs = durationMs,

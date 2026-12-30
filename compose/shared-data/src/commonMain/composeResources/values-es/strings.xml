@@ -6136,6 +6136,9 @@
     <string name="member_activity_workers_reason_could_not_finish">no pudo terminar</string>
     <string name="member_activity_workers_reason_other">terminó</string>
     <string name="member_activity_workers_reason_error">ocurrió un error</string>
+    <string name="member_activity_workers_reason_model_refused">detenido por un control de seguridad</string>
+    <string name="member_activity_workers_reason_model_refused_cyber">detenido por un control de ciberseguridad</string>
+    <string name="member_activity_workers_reason_model_refused_bio">detenido por un control de bioseguridad</string>
     <string name="member_activity_workers_state_working">Trabajando</string>
     <string name="member_activity_workers_state_finished">Completado</string>
     <string name="member_activity_workers_state_stopped">Detenido</string>
@@ -7976,6 +7979,9 @@
     <string name="thread_failed_turn_reason_model_config">su modelo no está disponible</string>
     <string name="thread_failed_turn_reason_input_too_large">la conversación es demasiado larga para su modelo</string>
     <string name="thread_failed_turn_reason_message_too_large">el mensaje es demasiado grande para su modelo</string>
+    <string name="thread_failed_turn_reason_model_refused">bloqueado por el control de seguridad del modelo</string>
+    <string name="thread_failed_turn_reason_model_refused_cyber">bloqueado por un control de ciberseguridad</string>
+    <string name="thread_failed_turn_reason_model_refused_bio">bloqueado por un control de bioseguridad</string>
     <string name="thread_failed_turn_reason_runtime">algo salió mal</string>
     <string name="thread_failed_turn_duration_days">{count} d</string>
     <string name="thread_failed_turn_duration_hours">{count} h</string>

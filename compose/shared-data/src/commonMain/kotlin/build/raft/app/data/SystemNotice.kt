@@ -1,10 +1,13 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.model.AgentFailedTurnRefusalCategory
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /*
  * The generic notice of a person-visible system message (botiverse/slock #19029,
@@ -69,6 +72,18 @@ sealed interface SystemNoticeSubject {
     data class Reminder(
         val reminderId: String,
         val ownerAgentId: String,
+    ) : SystemNoticeSubject
+
+    /**
+     * What a `agent.turn_refused` history-only notice is about (botiverse/slock #20313 / #triage:#1037):
+     * the agent, its opaque turn ID (shown only to managers), optional closed refusal category, and
+     * whether partial output was produced before refusal.
+     */
+    data class AgentTurnRefused(
+        val agentId: String,
+        val turnId: String,
+        val refusalCategory: AgentFailedTurnRefusalCategory? = null,
+        val partialOutput: Boolean,
     ) : SystemNoticeSubject
 }
 
@@ -165,10 +180,33 @@ fun readSystemNoticeSubject(actionMetadata: JsonElement?): SystemNoticeSubject? 
     val metadata = actionMetadata as? JsonObject ?: return null
     if (metadata["kind"].cardString() != SYSTEM_NOTICE_KIND) return null
     val subject = metadata["subject"] as? JsonObject ?: return null
-    if (subject["kind"].cardString() != "reminder") return null
-    val reminderId = subject["reminderId"].cardString()?.takeIf { it.isNotEmpty() && it.length <= SystemNoticeMaxSubjectIdLength } ?: return null
-    val ownerAgentId = subject["ownerAgentId"].cardString()?.takeIf { it.isNotEmpty() && it.length <= SystemNoticeMaxSubjectIdLength } ?: return null
-    return SystemNoticeSubject.Reminder(reminderId = reminderId, ownerAgentId = ownerAgentId)
+    return when (subject["kind"].cardString()) {
+        "reminder" -> {
+            val reminderId = subject["reminderId"].cardString()?.takeIf { it.isNotEmpty() && it.length <= SystemNoticeMaxSubjectIdLength } ?: return null
+            val ownerAgentId = subject["ownerAgentId"].cardString()?.takeIf { it.isNotEmpty() && it.length <= SystemNoticeMaxSubjectIdLength } ?: return null
+            SystemNoticeSubject.Reminder(reminderId = reminderId, ownerAgentId = ownerAgentId)
+        }
+        "agent_turn_refused" -> {
+            val agentId = subject["agentId"].cardString()?.takeIf { SystemNoticeLowerUuid.matches(it) } ?: return null
+            val turnId = subject["turnId"].cardString()?.takeIf { SystemNoticeLowerUuid.matches(it) } ?: return null
+            val partialOutput =
+                (subject["partialOutput"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: return null
+            val rawCategory = subject["refusalCategory"]
+            val refusalCategory =
+                when {
+                    rawCategory == null || rawCategory is JsonNull -> null
+                    rawCategory.cardString() != null -> AgentFailedTurnRefusalCategory.fromWireOrNull(rawCategory.cardString())
+                    else -> return null
+                }
+            SystemNoticeSubject.AgentTurnRefused(
+                agentId = agentId,
+                turnId = turnId,
+                refusalCategory = refusalCategory,
+                partialOutput = partialOutput,
+            )
+        }
+        else -> null
+    }
 }
 
 /**
@@ -301,6 +339,16 @@ private fun SystemNoticeSubject.toJsonObject(): JsonObject =
                     "reminderId" to JsonPrimitive(reminderId),
                     "ownerAgentId" to JsonPrimitive(ownerAgentId),
                 )
+            )
+        is SystemNoticeSubject.AgentTurnRefused ->
+            JsonObject(
+                buildMap {
+                    put("kind", JsonPrimitive("agent_turn_refused"))
+                    put("agentId", JsonPrimitive(agentId))
+                    put("turnId", JsonPrimitive(turnId))
+                    refusalCategory?.let { put("refusalCategory", JsonPrimitive(it.wireValue)) }
+                    put("partialOutput", JsonPrimitive(partialOutput))
+                }
             )
     }
 

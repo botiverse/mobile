@@ -6,6 +6,7 @@ import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.model.AgentFailedTurnAuthKind
 import build.raft.app.model.AgentFailedTurnFailureClass
 import build.raft.app.model.AgentFailedTurnNotice
+import build.raft.app.model.AgentFailedTurnRefusalCategory
 import build.raft.app.model.AgentTurnFailedCleared
 import build.raft.app.model.AgentTurnFailedUpdated
 import build.raft.app.model.ChannelId
@@ -172,25 +173,28 @@ class ConversationFailedTurnsContractAndStoreTest {
     }
 
     @Test
-    fun realtimeMapperRejectsUnknownClassOrMalformedPayloads() {
-        assertNull(
-            mapper.map(
-                RealtimeSocketEvents.AgentTurnFailed,
-                """
-                {
-                  "turnId": "turn-1",
-                  "agentId": "agent-niko",
-                  "serverId": "srv-1",
-                  "channelId": "ch-1",
-                  "failureClass": "UnknownFutureError",
-                  "partialOutput": false,
-                  "canRetry": true,
-                  "canManage": false,
-                  "createdAt": "2026-12-02T10:00:00.000Z"
-                }
-                """.trimIndent(),
-            ),
-        )
+    fun realtimeMapperMapsUnknownClassToFallbackAndRejectsMalformedPayloads() {
+        val unknown =
+            assertIs<AgentTurnFailedUpdated>(
+                mapper.map(
+                    RealtimeSocketEvents.AgentTurnFailed,
+                    """
+                    {
+                      "turnId": "turn-1",
+                      "agentId": "agent-niko",
+                      "serverId": "srv-1",
+                      "channelId": "ch-1",
+                      "failureClass": "UnknownFutureError",
+                      "partialOutput": false,
+                      "canRetry": true,
+                      "canManage": false,
+                      "createdAt": "2026-12-02T10:00:00.000Z"
+                    }
+                    """.trimIndent(),
+                ),
+            )
+        assertEquals(AgentFailedTurnFailureClass.Unknown, unknown.notice.failureClass)
+        assertNull(unknown.notice.refusalCategory)
         assertNull(
             mapper.map(
                 RealtimeSocketEvents.AgentTurnFailed,
@@ -203,6 +207,81 @@ class ConversationFailedTurnsContractAndStoreTest {
                 """{"agentId":"a1","channelId":"ch-1","reason":"retrying"}""",
             ),
         )
+    }
+
+    @Test
+    fun parsesModelRefusedErrorAndSkipsManagerRawDetailFetch() = runTest {
+        val list =
+            parseConversationFailedTurnsResponse(
+                """
+                {
+                  "failedTurns": [
+                    {
+                      "turnId": "turn-cyber",
+                      "agentId": "agent-niko",
+                      "serverId": "srv-1",
+                      "channelId": "ch-1",
+                      "failureClass": "ModelRefusedError",
+                      "refusalCategory": "cyber",
+                      "partialOutput": false,
+                      "canRetry": false,
+                      "canManage": true,
+                      "canDismiss": true,
+                      "createdAt": "2026-12-30T10:00:00.000Z"
+                    },
+                    {
+                      "turnId": "turn-bio",
+                      "agentId": "agent-niko",
+                      "serverId": "srv-1",
+                      "channelId": "ch-1",
+                      "failureClass": "ModelRefusedError",
+                      "refusalCategory": "bio",
+                      "partialOutput": true,
+                      "canRetry": false,
+                      "canManage": false,
+                      "canDismiss": true,
+                      "createdAt": "2026-12-30T10:01:00.000Z"
+                    },
+                    {
+                      "turnId": "turn-future-cat",
+                      "agentId": "agent-niko",
+                      "serverId": "srv-1",
+                      "channelId": "ch-1",
+                      "failureClass": "ModelRefusedError",
+                      "refusalCategory": "future_category",
+                      "partialOutput": false,
+                      "canRetry": false,
+                      "canManage": true,
+                      "canDismiss": true,
+                      "createdAt": "2026-12-30T10:02:00.000Z"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            )
+        assertEquals(3, list.size)
+        assertEquals(AgentFailedTurnFailureClass.ModelRefusedError, list[0].failureClass)
+        assertEquals(AgentFailedTurnRefusalCategory.Cyber, list[0].refusalCategory)
+        assertTrue(list[0].canDismiss)
+        assertEquals(AgentFailedTurnRefusalCategory.Bio, list[1].refusalCategory)
+        assertTrue(list[1].partialOutput)
+        assertNull(list[2].refusalCategory, "unknown refusalCategory must normalize to null")
+
+        var detailCalls = 0
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = backgroundScope,
+                fetchNotices = { _, _ -> listOf(list[0]) },
+                fetchDetail = { _, _, _ ->
+                    detailCalls++
+                    "unexpected detail"
+                },
+                dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+            )
+        store.loadRawDetailIfManager(server, list[0])
+        runCurrent()
+        assertEquals(0, detailCalls, "ModelRefusedError must never fetch GET /detail")
+        assertNull(store.state.value.rawDetailByTurnId[list[0].turnId])
     }
 
     @Test

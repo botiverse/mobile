@@ -464,6 +464,8 @@ internal fun MembersAgentWorkerTimelineDetail(
                                                     parentHandle = parentHandle,
                                                     stoppedBy = stoppedBy,
                                                     waitingOn = waitingOn,
+                                                    failureClass = endData?.failureClass,
+                                                    refusalCategory = endData?.refusalCategory,
                                                 ),
                                             )
                                         }
@@ -784,6 +786,8 @@ private fun membersWorkerTimelineEventTitle(
                             parentHandle = parentHandle,
                             stoppedBy = data.stoppedBy,
                             waitingOn = data.waitingOn,
+                            failureClass = data.failureClass,
+                            refusalCategory = data.refusalCategory,
                         ),
                         span,
                     )

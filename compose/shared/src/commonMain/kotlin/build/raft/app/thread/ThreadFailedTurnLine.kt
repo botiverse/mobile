@@ -206,6 +206,9 @@ internal fun rememberAgentFailedTurnStrings(): AgentFailedTurnStrings =
         reasonModelConfig = stringResource(Res.string.thread_failed_turn_reason_model_config),
         reasonInputTooLarge = stringResource(Res.string.thread_failed_turn_reason_input_too_large),
         reasonMessageTooLarge = stringResource(Res.string.thread_failed_turn_reason_message_too_large),
+        reasonModelRefused = stringResource(Res.string.thread_failed_turn_reason_model_refused),
+        reasonModelRefusedCyber = stringResource(Res.string.thread_failed_turn_reason_model_refused_cyber),
+        reasonModelRefusedBio = stringResource(Res.string.thread_failed_turn_reason_model_refused_bio),
         reasonRuntime = stringResource(Res.string.thread_failed_turn_reason_runtime),
         durationDays = stringResource(Res.string.thread_failed_turn_duration_days),
         durationHours = stringResource(Res.string.thread_failed_turn_duration_hours),
@@ -733,7 +736,9 @@ internal fun ThreadFailedTurnLine(
                     row = expandedRow,
                     onSelect = {
                         singleExpanded = false
-                        if (expandedRow.notice.canManage) failedTurns.onLoadRawDetail(expandedRow.notice)
+                        if (expandedRow.notice.canManage && expandedRow.notice.failureClass != AgentFailedTurnFailureClass.ModelRefusedError) {
+                            failedTurns.onLoadRawDetail(expandedRow.notice)
+                        }
                         detailTurnId = expandedRow.notice.turnId
                     },
                     onAction = { action ->
@@ -812,7 +817,9 @@ internal fun ThreadFailedTurnLine(
                         row = row,
                         viewLogsLabel = failedTurns.viewLogsLabel,
                         onOpenDetail = {
-                            if (row.notice.canManage) failedTurns.onLoadRawDetail(row.notice)
+                            if (row.notice.canManage && row.notice.failureClass != AgentFailedTurnFailureClass.ModelRefusedError) {
+                                failedTurns.onLoadRawDetail(row.notice)
+                            }
                             detailTurnId = row.notice.turnId
                         },
                         onAction = { action ->
@@ -913,7 +920,9 @@ internal fun ThreadFailedTurnLine(
             onDismiss = { listSheetOpen = false },
             onSelectRow = { row ->
                 listSheetOpen = false
-                if (row.notice.canManage) failedTurns.onLoadRawDetail(row.notice)
+                if (row.notice.canManage && row.notice.failureClass != AgentFailedTurnFailureClass.ModelRefusedError) {
+                    failedTurns.onLoadRawDetail(row.notice)
+                }
                 detailTurnId = row.notice.turnId
             },
             onAction = { row, action ->
@@ -992,7 +1001,8 @@ private fun handleFailedTurnAction(
         FailedTurnActionKind.Retry -> failedTurns.onRetry(row.notice, row.agentName)
         FailedTurnActionKind.SignIn,
         FailedTurnActionKind.ChangeModel,
-        FailedTurnActionKind.OpenSettings -> failedTurns.onOpenAgent(row.agentId)
+        FailedTurnActionKind.OpenSettings,
+        FailedTurnActionKind.ViewLogs -> failedTurns.onOpenAgent(row.agentId)
         FailedTurnActionKind.ResetSession -> onRequestReset()
     }
 }
@@ -1190,10 +1200,10 @@ private fun FailedTurnInlineActionLinks(
                 Modifier
                     .semantics { contentDescription = actionSemantics }
                     .testTag(
-                        if (action == FailedTurnActionKind.Retry) {
-                            "failed-turn-retry-${row.agentId}"
-                        } else {
-                            "failed-turn-action-${action.name.lowercase()}-${row.agentId}"
+                        when (action) {
+                            FailedTurnActionKind.Retry -> "failed-turn-retry-${row.agentId}"
+                            FailedTurnActionKind.ViewLogs -> "failed-turn-view-logs-${row.agentId}"
+                            else -> "failed-turn-action-${action.name.lowercase()}-${row.agentId}"
                         },
                     ),
         )
@@ -1346,8 +1356,8 @@ private fun ThreadFailedTurnDetailSheet(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    LaunchedEffect(row.notice.turnId, row.notice.canManage) {
-        if (row.notice.canManage) {
+    LaunchedEffect(row.notice.turnId, row.notice.canManage, row.notice.failureClass) {
+        if (row.notice.canManage && row.notice.failureClass != AgentFailedTurnFailureClass.ModelRefusedError) {
             failedTurns.onLoadRawDetail(row.notice)
         }
     }

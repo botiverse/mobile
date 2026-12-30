@@ -1008,4 +1008,119 @@ class ReminderRunsUiTest {
         val opNode = onNodeWithTag("activity-overview-operator-event").assertIsDisplayed()
         assertTrue(opNode.getUnclippedBoundsInRoot().height > 28.dp, "operator event line must wrap instead of clipping to 1 line")
     }
+
+    @Test
+    fun systemNoticeAgentTurnRefusedShowsManagerSuffixOnlyForSameServerManagers() = runRobolectricComposeUiTest {
+        val agentId = "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+        val turnId = "11111111-2222-4333-8444-555555555555"
+        val refusedMeta = """
+            {
+              "kind": "system-notice",
+              "version": 1,
+              "lines": [
+                {
+                  "key": "systemNotice.agent.turnRefused.cyber",
+                  "text": {
+                    "en": "{agent} couldn't reply: blocked by a cybersecurity safety check."
+                  },
+                  "params": {
+                    "agent": { "kind": "agent", "id": "$agentId", "fallback": "Niko" }
+                  }
+                }
+              ],
+              "subject": {
+                "kind": "agent_turn_refused",
+                "agentId": "$agentId",
+                "turnId": "$turnId",
+                "refusalCategory": "cyber",
+                "partialOutput": false
+              }
+            }
+        """.trimIndent()
+        val wireMeta = Json { ignoreUnknownKeys = true }.decodeFromString(WireActionCardMetadata.serializer(), refusedMeta)
+        val refusedMessage =
+            RaftThreadMessageItem(
+                id = "msg-turn-refused",
+                authorId = "system",
+                authorName = "System",
+                body = "Niko couldn't reply: blocked by a cybersecurity safety check.",
+                timestampLabel = "2026-12-30T10:00:00Z",
+                messageType = "system",
+                systemSubtype = "agent.turn_refused",
+                metadata = wireMeta.toMessageItemMetadata(),
+            )
+        val agent =
+            MemberProfile(
+                id = MemberId(agentId),
+                displayName = "Niko",
+                handle = "niko",
+                kind = MemberKind.Agent,
+                serverId = ServerId("srv-1"),
+                agentCreatorUserId = "user-manager",
+                agentCreatorType = "human",
+            )
+        val openedLogsFor = mutableListOf<String>()
+        var viewerUserId by mutableStateOf("user-manager")
+        var readOnlyProjection by mutableStateOf(false)
+        var shareImageMode by mutableStateOf(false)
+
+        setContent {
+            val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = viewerUserId),
+                LocalThreadActionCardNames provides ThreadActionCardNameLookup.None,
+                LocalThreadViewerServerId provides "srv-1",
+                LocalThreadReminderNoticeHost provides
+                    ThreadReminderNoticeHost(
+                        reminderRunsEnabled = true,
+                        currentUserId = viewerUserId,
+                        currentServerId = "srv-1",
+                        canEditAgents = false,
+                        findAgent = { id -> if (id == agentId) agent else null },
+                        onOpenReminder = { _, _ -> },
+                        readOnlyProjection = readOnlyProjection,
+                        onOpenAgentActivity = { id -> openedLogsFor.add(id) },
+                    ),
+            ) {
+                RaftDesignSystemTheme {
+                    ThreadTaskHandoffFixtures.WithTime {
+                        ThreadSystemMessageRow(
+                            message = refusedMessage,
+                            timestampValue = "2026-12-30T10:00:00Z",
+                            onOpenMember = if (shareImageMode) null else { _ -> },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Same-server manager sees short turnId + View logs link.
+        onNodeWithTag("system-notice-turn-refused-manager", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("system-notice-turn-refused-turn-id", useUnmergedTree = true).assertTextEquals("11111111")
+        onNodeWithTag("system-notice-turn-refused-view-logs", useUnmergedTree = true).assertIsDisplayed().performClick()
+        assertEquals(listOf(agentId), openedLogsFor)
+
+        // Read-only cross-server projection hides manager suffix.
+        runOnIdle { readOnlyProjection = true }
+        waitForIdle()
+        onNodeWithTag("system-notice-turn-refused-manager", useUnmergedTree = true).assertDoesNotExist()
+
+        // Share image mode (onOpenMember == null) hides manager suffix.
+        runOnIdle {
+            readOnlyProjection = false
+            shareImageMode = true
+        }
+        waitForIdle()
+        onNodeWithTag("system-notice-turn-refused-manager", useUnmergedTree = true).assertDoesNotExist()
+
+        // Non-manager sees plain notice text with no manager suffix.
+        runOnIdle {
+            shareImageMode = false
+            viewerUserId = "user-member"
+        }
+        waitForIdle()
+        onNodeWithTag("system-notice-turn-refused-manager", useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithText("Niko couldn't reply: blocked by a cybersecurity safety check.", useUnmergedTree = true).assertExists()
+    }
 }

@@ -6136,6 +6136,9 @@
     <string name="member_activity_workers_reason_could_not_finish">끝내지 못함</string>
     <string name="member_activity_workers_reason_other">종료됨</string>
     <string name="member_activity_workers_reason_error">오류가 발생함</string>
+    <string name="member_activity_workers_reason_model_refused">안전 검사로 중단됨</string>
+    <string name="member_activity_workers_reason_model_refused_cyber">사이버 보안 안전 검사로 중단됨</string>
+    <string name="member_activity_workers_reason_model_refused_bio">생물 보안 안전 검사로 중단됨</string>
     <string name="member_activity_workers_state_working">작업 중</string>
     <string name="member_activity_workers_state_finished">완료됨</string>
     <string name="member_activity_workers_state_stopped">중지됨</string>
@@ -7976,6 +7979,9 @@
     <string name="thread_failed_turn_reason_model_config">모델을 사용할 수 없어요</string>
     <string name="thread_failed_turn_reason_input_too_large">대화가 모델이 처리하기에 너무 길어요</string>
     <string name="thread_failed_turn_reason_message_too_large">메시지가 모델이 처리하기에 너무 커요</string>
+    <string name="thread_failed_turn_reason_model_refused">모델의 안전 검사에 차단됐어요</string>
+    <string name="thread_failed_turn_reason_model_refused_cyber">사이버 보안 안전 검사에 차단됐어요</string>
+    <string name="thread_failed_turn_reason_model_refused_bio">생물 보안 안전 검사에 차단됐어요</string>
     <string name="thread_failed_turn_reason_runtime">문제가 발생했어요</string>
     <string name="thread_failed_turn_duration_days">{count}일</string>
     <string name="thread_failed_turn_duration_hours">{count}시간</string>

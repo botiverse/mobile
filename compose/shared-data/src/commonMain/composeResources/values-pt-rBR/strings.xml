@@ -6136,6 +6136,9 @@
     <string name="member_activity_workers_reason_could_not_finish">não conseguiu terminar</string>
     <string name="member_activity_workers_reason_other">terminou</string>
     <string name="member_activity_workers_reason_error">encontrou um erro</string>
+    <string name="member_activity_workers_reason_model_refused">interrompido por verificação de segurança</string>
+    <string name="member_activity_workers_reason_model_refused_cyber">interrompido por verificação de cibersegurança</string>
+    <string name="member_activity_workers_reason_model_refused_bio">interrompido por verificação de biossegurança</string>
     <string name="member_activity_workers_state_working">Trabalhando</string>
     <string name="member_activity_workers_state_finished">Concluído</string>
     <string name="member_activity_workers_state_stopped">Interrompido</string>
@@ -7976,6 +7979,9 @@
     <string name="thread_failed_turn_reason_model_config">o modelo não está disponível</string>
     <string name="thread_failed_turn_reason_input_too_large">a conversa é longa demais para o modelo</string>
     <string name="thread_failed_turn_reason_message_too_large">a mensagem é grande demais para o modelo</string>
+    <string name="thread_failed_turn_reason_model_refused">bloqueado pela verificação de segurança do modelo</string>
+    <string name="thread_failed_turn_reason_model_refused_cyber">bloqueado por uma verificação de cibersegurança</string>
+    <string name="thread_failed_turn_reason_model_refused_bio">bloqueado por uma verificação de biossegurança</string>
     <string name="thread_failed_turn_reason_runtime">algo deu errado</string>
     <string name="thread_failed_turn_duration_days">{count} d</string>
     <string name="thread_failed_turn_duration_hours">{count} h</string>
