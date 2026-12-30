@@ -1227,7 +1227,7 @@ internal class LegacyVoiceDictationV2Controller(
     }
 
     fun onImeCompositionChanged(composing: Boolean) {
-        val flushed: Pair<LiveSession, VoiceDictationComposerUpdate>? =
+        val flushed: Pair<Session, VoiceDictationComposerUpdate>? =
             synchronized(stateLock) {
                 val active = activeSession?.takeIf { !it.aborted } ?: return@synchronized null
                 val applied = active.span.onImeCompositionChanged(composing)
