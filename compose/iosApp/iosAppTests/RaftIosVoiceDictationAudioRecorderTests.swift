@@ -273,9 +273,13 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         XCTAssertEqual(rawConfig.options, [])
 
         let vpConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(for: "voice_processing")
-        XCTAssertEqual(vpConfig.category, .playAndRecord)
-        XCTAssertEqual(vpConfig.mode, .voiceChat)
-        XCTAssertEqual(vpConfig.options, [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker])
+        XCTAssertEqual(vpConfig.category, .record)
+        XCTAssertEqual(vpConfig.mode, .measurement)
+        XCTAssertEqual(vpConfig.options, [])
+        XCTAssertEqual(
+            RaftIosVoiceDictationPolicy.resolvedCaptureProfile(for: "voice_processing"),
+            RaftIosVoiceDictationPolicy.captureProfileRawToken
+        )
 
         let unknownConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(for: "unknown")
         XCTAssertEqual(unknownConfig.category, .record)
@@ -427,6 +431,23 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
             lock.lock()
             defer { lock.unlock() }
             return value
+        }
+    }
+
+    private final class StringListBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String] = []
+
+        func append(_ value: String) {
+            lock.lock()
+            values.append(value)
+            lock.unlock()
+        }
+
+        var snapshot: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return values
         }
     }
 
@@ -891,5 +912,37 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         center.post(name: .AVAudioEngineConfigurationChange, object: engine.configurationChangeObject)
         recorder.flushAudioSessionQueueForTesting()
         XCTAssertTrue(listener.interruptedReasons.isEmpty)
+    }
+
+    func testStartCaptureWithVoiceProcessingProfileAlwaysActivatesAndReportsRawOnIos() {
+        let center = NotificationCenter()
+        let sessionObject = NSObject()
+        let engine = FakeCaptureEngine(startBehavior: .succeed)
+        let queue = EngineQueue([engine])
+        let activatedProfiles = StringListBox()
+
+        let recorder = RaftIosVoiceDictationAudioRecorder(
+            notificationCenter: center,
+            audioSessionNotificationObject: sessionObject,
+            permissionRequester: { true },
+            sessionActivator: { requested in
+                activatedProfiles.append(requested)
+                return requested
+            },
+            sessionDeactivator: {},
+            engineFactory: { queue.next() }
+        )
+
+        let started = expectation(description: "started")
+        let listener = RecordingRecorderListener()
+        listener.onStartedCallback = { _ in started.fulfill() }
+
+        recorder.startCaptureWithProfile(listener: listener, captureProfile: "voice_processing")
+        wait(for: [started], timeout: 2.0)
+
+        XCTAssertEqual(activatedProfiles.snapshot, [RaftIosVoiceDictationPolicy.captureProfileRawToken])
+        XCTAssertEqual(recorder.activeCaptureProfileToken(), RaftIosVoiceDictationPolicy.captureProfileRawToken)
+
+        recorder.stopCapture()
     }
 }
