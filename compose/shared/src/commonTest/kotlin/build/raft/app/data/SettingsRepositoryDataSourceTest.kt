@@ -1071,6 +1071,7 @@ class SettingsRepositoryDataSourceTest {
         assertEquals("/join/token-123456789", serverSnapshot.joinLinks.single().url)
         assertEquals(SettingsSectionAvailability.Available, serverSnapshot.sections.first { it.key == "pending_invites" }.state)
         assertEquals(SettingsSectionAvailability.Available, serverSnapshot.sections.first { it.key == "join_links" }.state)
+        assertTrue(serverSnapshot.sections.all { it.state != SettingsSectionAvailability.Unavailable })
     }
 
     @Test
@@ -1088,7 +1089,6 @@ class SettingsRepositoryDataSourceTest {
         assertTrue(server is DataResult.Content)
         assertTrue(server.data.sections.none { it.key == "translation" })
         assertEquals(false, server.data.translation?.translationAvailable)
-        assertTrue(serverSnapshot.sections.all { it.state != SettingsSectionAvailability.Unavailable })
     }
 
     @Test
