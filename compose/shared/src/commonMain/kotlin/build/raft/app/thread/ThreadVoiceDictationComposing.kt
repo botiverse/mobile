@@ -492,8 +492,11 @@ internal fun startThreadComposerVoiceDictation(
             if (segmentedAtStart) {
                 val resolvedBlockId = targetBlockId?.takeIf { quoteController.isSegmented }
                 val blockState = resolvedBlockId?.let(quoteController::textFieldStateOrNull)
-                if (resolvedBlockId == null || blockState == null || blockState.composition != null) {
+                if (resolvedBlockId == null || blockState == null) {
                     host.controller.onUserEditedComposer(null)
+                    return@start
+                }
+                if (blockState.composition != null) {
                     return@start
                 }
                 val serialized =
@@ -515,8 +518,11 @@ internal fun startThreadComposerVoiceDictation(
                     onEmitChange(serialized)
                 }
             } else {
-                if (quoteController.isSegmented || editorOwner.composition != null) {
+                if (quoteController.isSegmented) {
                     host.controller.onUserEditedComposer(null)
+                    return@start
+                }
+                if (editorOwner.composition != null) {
                     return@start
                 }
                 if (

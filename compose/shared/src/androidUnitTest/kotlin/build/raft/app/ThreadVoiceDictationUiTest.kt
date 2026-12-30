@@ -45,6 +45,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
@@ -1763,7 +1764,8 @@ class ThreadVoiceDictationUiTest {
             assertNull(controller.state.value.provisionalRange)
             onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
 
-            // Session 2 -> partial arrives, then manual user edit immediately detaches & clears composing state.
+            // Session 2 -> partial arrives, then manual edit inside span detaches & clears composing state
+            // while still appending newly spoken words (#triage:#1047); post-stop edit latches & ignores late frames.
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
             val conn2 = connections[1]
@@ -1775,16 +1777,32 @@ class ThreadVoiceDictationUiTest {
                 .assertExists()
                 .assert(SemanticsMatcher.expectValue(VoiceDictationProvisionalRangeSemanticsKey, TextRange(14, 17)))
 
-            onNode(hasSetTextAction()).performTextInput("!")
+            onNode(hasSetTextAction()).performTextReplacement("Ship it today later")
             waitForIdle()
-            assertEquals("Ship it today now!", changedTexts.lastOrNull())
+            assertEquals("Ship it today later", changedTexts.lastOrNull())
             assertNull(controller.state.value.provisionalRange)
             onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
 
-            // Subsequent frame after manual edit must stay ignored and never restore composing state.
-            conn2.emitFrame(VoiceDictationV2ServerFrame.Text(text = "now overwritten", stableLen = 0, refined = false))
+            // Newly spoken words after mid-recording edit append cleanly without overwriting "later".
+            conn2.emitFrame(VoiceDictationV2ServerFrame.Text(text = "now please", stableLen = 4, refined = false))
             waitForIdle()
-            assertEquals("Ship it today now!", changedTexts.lastOrNull())
+            assertEquals("Ship it today later please", changedTexts.lastOrNull())
+            onNode(hasComposingRange, useUnmergedTree = true)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(VoiceDictationProvisionalRangeSemanticsKey, TextRange(20, 26)))
+
+            // Post-stop manual edit latches and ignores subsequent late frames without restoring composing state.
+            controller.stop()
+            waitForIdle()
+            onNode(hasSetTextAction()).performTextInput("!")
+            waitForIdle()
+            assertEquals("Ship it today later please!", changedTexts.lastOrNull())
+            assertNull(controller.state.value.provisionalRange)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+
+            conn2.emitFrame(VoiceDictationV2ServerFrame.Text(text = "now please overwritten", stableLen = 4, refined = false))
+            waitForIdle()
+            assertEquals("Ship it today later please!", changedTexts.lastOrNull())
             assertNull(controller.state.value.provisionalRange)
             onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
         }

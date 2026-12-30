@@ -1187,22 +1187,26 @@ internal class LegacyVoiceDictationV2Controller(
      * `ignoreSubsequentText = true` so subsequent `text` snapshots (including post-stop refines)
      * never overwrite user edits, and clears any live [VoiceDictationV2State.provisionalRange].
      */
-    fun onUserEditedComposer(currentComposerText: String? = null) {
+    fun onUserEditedComposer(
+        currentComposerText: String? = null,
+        selectionStart: Int? = null,
+        selectionEnd: Int? = null,
+    ) {
         var hasLiveSession = false
         synchronized(stateLock) {
             val active = activeSession?.takeIf { !it.aborted }
             if (active != null) {
                 hasLiveSession = true
-                val wasIgnored = active.span.ignoreSubsequentText
-                active.span.onUserEditedComposer(currentComposerText)
-                if (active.span.ignoreSubsequentText && (!wasIgnored || stateFlow.value.provisionalRange != null)) {
-                    stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+                active.span.onUserEditedComposer(currentComposerText, selectionStart, selectionEnd)
+                val nextProvisional = active.span.lastProvisionalRange
+                if (stateFlow.value.provisionalRange != nextProvisional) {
+                    stateFlow.value = stateFlow.value.copy(provisionalRange = nextProvisional)
                 }
             }
             val bg = backgroundSession?.takeIf { !it.aborted }
             if (bg != null) {
                 hasLiveSession = true
-                bg.span.onUserEditedComposer(currentComposerText)
+                bg.span.onUserEditedComposer(currentComposerText, selectionStart, selectionEnd)
                 if (bg.span.ignoreSubsequentText && activeSession == null && stateFlow.value.provisionalRange != null) {
                     stateFlow.value = stateFlow.value.copy(provisionalRange = null)
                 }
@@ -1212,7 +1216,7 @@ internal class LegacyVoiceDictationV2Controller(
         val edited =
             synchronized(stateLock) {
                 fallbackEntries.filter { entry ->
-                    entry.ctx.span.onUserEditedComposer(currentComposerText)
+                    entry.ctx.span.onUserEditedComposer(currentComposerText, selectionStart, selectionEnd)
                     entry.ctx.span.ignoreSubsequentText
                 }
             }
@@ -1220,6 +1224,30 @@ internal class LegacyVoiceDictationV2Controller(
         if (!hasLiveSession && currentComposerText != null) {
             outcomeTracker.onComposerTextChanged(currentComposerText)
         }
+    }
+
+    fun onImeCompositionChanged(composing: Boolean) {
+        val flushed: Pair<Session, VoiceDictationComposerUpdate>? =
+            synchronized(stateLock) {
+                val active = activeSession?.takeIf { !it.aborted } ?: return@synchronized null
+                val applied = active.span.onImeCompositionChanged(composing)
+                if (applied != null) {
+                    notifyOtherDictationSpansLocked(writer = active.span, composerText = applied.composerText)
+                    stateFlow.value =
+                        stateFlow.value.copy(
+                            lastUpdate = applied,
+                            provisionalRange = applied.provisionalRange,
+                        )
+                    active to applied
+                } else {
+                    val nextProvisional = active.span.lastProvisionalRange
+                    if (stateFlow.value.provisionalRange != nextProvisional) {
+                        stateFlow.value = stateFlow.value.copy(provisionalRange = nextProvisional)
+                    }
+                    null
+                }
+            }
+        flushed?.let { (session, update) -> session.onComposerUpdate(update) }
     }
 
     /**
@@ -1951,7 +1979,7 @@ internal class LegacyVoiceDictationV2Controller(
                     ctx.span.applyText(
                         text = transcript.text,
                         stableLen = transcript.text.length,
-                        refined = transcript.refined,
+                        refined = transcript.refined || ctx.span.frozenServerText.isNotEmpty(),
                     ) ?: return VoiceDictationFallbackResult.DiscardedUserEdited
                 notifyOtherDictationSpansLocked(writer = ctx.span, composerText = applied.composerText)
                 if (activeSession == null) {
@@ -2882,8 +2910,7 @@ internal class LegacyVoiceDictationV2Controller(
                                         )
                                 }
                             } else if (
-                                activeSession == null &&
-                                backgroundSession === session &&
+                                (activeSession === session || (activeSession == null && backgroundSession === session)) &&
                                 session.span.lastProvisionalRange == null &&
                                 stateFlow.value.provisionalRange != null
                             ) {

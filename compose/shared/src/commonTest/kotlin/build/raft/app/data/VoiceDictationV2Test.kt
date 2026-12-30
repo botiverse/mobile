@@ -1203,7 +1203,8 @@ class VoiceDictationV2Test {
         assertEquals(listOf("Please ship"), updatesA.map { it.composerText })
         assertNull(controllerA.state.value.provisionalRange)
 
-        // Case B (Live mic + manual edit): instant submit stops mic immediately and preserves user edits.
+        // Case B (Live mic + manual edit inside span): clears provisionalRange, instant submit stops mic
+        // immediately and preserves user edits without applying late refines.
         val wsB = FakeDictationWebSocketSession()
         val recB = FakeDictationAudioRecorder()
         val updatesB = mutableListOf<VoiceDictationComposerUpdate>()
@@ -1219,7 +1220,7 @@ class VoiceDictationV2Test {
         wsB.pushText("""{"deck":"ready"}""")
         wsB.pushText("""{"deck":"text","text":"Draft","stable_len":0}""")
         runCurrent()
-        controllerB.onUserEditedComposer("Draft!")
+        controllerB.onUserEditedComposer("My draft")
         assertNull(controllerB.state.value.provisionalRange)
         assertFalse(controllerB.needsSubmitFinalWait())
 

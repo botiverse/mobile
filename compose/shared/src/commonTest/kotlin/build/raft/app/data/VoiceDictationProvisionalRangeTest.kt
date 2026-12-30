@@ -178,10 +178,10 @@ class VoiceDictationProvisionalRangeTest {
         assertNotNull(confirmedSpan.applyText("Done.", stableLen = 5))
         assertNull(confirmedSpan.discardProvisional())
 
-        // 4) Detached by manual user edit -> never overwrites user text.
+        // 4) Edit inside span detaches provisional text without overwriting user edit (#triage:#1047).
         val editedSpan = VoiceDictationComposerSpan(baseText = "")
         assertNotNull(editedSpan.applyText("draft", stableLen = 0))
-        editedSpan.onUserEditedComposer("draft edited")
+        editedSpan.onUserEditedComposer("my edit")
         assertNull(editedSpan.lastProvisionalRange)
         assertNull(editedSpan.discardProvisional())
     }
@@ -465,13 +465,14 @@ class VoiceDictationProvisionalRangeTest {
         controller4.onUserEditedComposer("speaking")
         assertEquals(VoiceDictationTextRange(0, 8), controller4.state.value.provisionalRange)
 
-        // Genuine manual edit clears provisionalRange and ignores subsequent frames.
-        controller4.onUserEditedComposer("speaking!")
+        // Mid-recording edit inside the span clears provisionalRange, freezes the delivered prefix,
+        // and keeps appending newly spoken words cleanly (#triage:#1047, slock#20307).
+        controller4.onUserEditedComposer("talking")
         assertNull(controller4.state.value.provisionalRange)
-        ws4.pushText("""{"deck":"text","text":"speaking loudly","stable_len":0}""")
+        ws4.pushText("""{"deck":"text","text":"speaking loudly","stable_len":9}""")
         runCurrent()
-        assertNull(controller4.state.value.provisionalRange)
-        assertEquals(listOf("speaking"), updates4.map { it.composerText })
+        assertEquals(VoiceDictationTextRange(8, 14), controller4.state.value.provisionalRange)
+        assertEquals(listOf("speaking", "talking loudly"), updates4.map { it.composerText })
         controller4.finishForSubmit()
         runCurrent()
         assertNull(controller4.state.value.provisionalRange)
