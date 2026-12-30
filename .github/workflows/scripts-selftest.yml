@@ -65,6 +65,7 @@ jobs:
         run: |
           python3 compose/iosApp/scripts/assert_xctest_ran.py --self-test
           python3 compose/iosApp/scripts/print_xctest_failures.py --self-test
+          bash compose/iosApp/scripts/test_xctest_retry_on_runner_hang.sh
 
       - name: Test mobile-perf harness
         run: python3 -m unittest discover -s scripts/mobile_perf -v

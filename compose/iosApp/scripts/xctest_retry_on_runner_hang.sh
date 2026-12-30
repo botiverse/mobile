@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Runs one `xcodebuild ... test` command with its output in LOG and its result bundle at BUNDLE.
-# If it fails because the simulator's test runner never connected ("The test runner hung before
-# establishing connection" — a hosted-runner simulator flake: runs 45059027125, 45101806901 and
-# others on 11-22/23 passed unchanged on a plain rerun), it reboots that simulator and runs the
-# command once more. Any other failure, or a second hang, returns xcodebuild's status unchanged.
+# Retries once after resetting the simulator when attempt 1 either:
+#   - fails with "The test runner hung before establishing connection" (hosted-runner flake:
+#     runs 45059027125, 45101806901 and others passed unchanged on a plain rerun), or
+#   - stalls silently past XCTEST_ATTEMPT_TIMEOUT_SECONDS (default 1080 s = 18 min, leaving room
+#     for a full CoreSimulator reset and a second attempt inside the 35-min step timeout;
+#     run 52581167166 attempt 2 hung with zero output until the step timeout).
+# Any other failure, or a second hang/timeout, returns xcodebuild's status unchanged.
 #
 # usage: xctest_retry_on_runner_hang.sh LOG BUNDLE DEVICE_ID -- xcodebuild ... test
 set -uo pipefail
@@ -16,10 +19,80 @@ if [ "${1:-}" = "--" ]; then
   shift
 fi
 
+attempt_timeout="${XCTEST_ATTEMPT_TIMEOUT_SECONDS:-1080}"
+simctl_timeout="${XCTEST_SIMCTL_TIMEOUT_SECONDS:-20}"
+boot_timeout="${XCTEST_BOOT_TIMEOUT_SECONDS:-60}"
+reset_sleep="${XCTEST_SIMULATOR_RESET_SLEEP_SECONDS:-2}"
+
+run_bounded() {
+  local seconds=$1
+  shift
+  python3 - "$seconds" "$@" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+
+timeout = float(sys.argv[1])
+cmd = sys.argv[2:]
+grace = min(5.0, max(0.5, timeout / 2.0))
+proc = subprocess.Popen(cmd, start_new_session=True)
+
+
+def kill_group():
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    proc.wait()
+
+
+def on_signal(signum, _frame):
+    kill_group()
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, on_signal)
+signal.signal(signal.SIGINT, on_signal)
+
+try:
+    sys.exit(proc.wait(timeout=timeout))
+except subprocess.TimeoutExpired:
+    kill_group()
+    sys.exit(124)
+PY
+}
+
+reset_simulator() {
+  local hard_reset=$1
+  local shutdown_rc=0
+  if [ "$hard_reset" = "1" ]; then
+    run_bounded "$simctl_timeout" xcrun simctl shutdown all > /dev/null 2>&1 || shutdown_rc=$?
+  else
+    run_bounded "$simctl_timeout" xcrun simctl shutdown "$device_id" > /dev/null 2>&1 || shutdown_rc=$?
+  fi
+  if [ "$hard_reset" = "1" ] || [ "$shutdown_rc" -ne 0 ]; then
+    killall -9 Simulator com.apple.CoreSimulator.CoreSimulatorService > /dev/null 2>&1 || true
+    if [ "$reset_sleep" != "0" ]; then
+      sleep "$reset_sleep"
+    fi
+  fi
+  run_bounded "$boot_timeout" xcrun simctl bootstatus "$device_id" -b > /dev/null 2>&1 || true
+}
+
 attempt() {
   # xcodebuild refuses a result bundle path that already exists.
   rm -rf "$bundle"
-  "$@" > "$log" 2>&1
+  run_bounded "$attempt_timeout" "$@" > "$log" 2>&1
 }
 
 attempt "$@"
@@ -28,11 +101,20 @@ if [ "$status" -eq 0 ]; then
   exit 0
 fi
 
-if grep -qi "test runner hung before establishing connection" "$log"; then
-  echo "::warning::The XCTest runner hung before connecting to the simulator (infrastructure flake); rebooting the simulator and running the tests once more."
+if [ "$status" -eq 124 ]; then
+  echo "::warning::XCTest attempt 1 timed out after ${attempt_timeout}s (likely wedged CoreSimulator); resetting CoreSimulator and running the tests once more." >&2
+  if [ -s "$log" ]; then
+    echo "--- attempt 1 log tail ---" >&2
+    tail -n 40 "$log" >&2 || true
+  fi
   mv "$log" "$log.attempt1"
-  xcrun simctl shutdown "$device_id" > /dev/null 2>&1 || true
-  xcrun simctl bootstatus "$device_id" -b > /dev/null 2>&1 || true
+  reset_simulator 1
+  attempt "$@"
+  status=$?
+elif grep -qi "test runner hung before establishing connection" "$log"; then
+  echo "::warning::The XCTest runner hung before connecting to the simulator (infrastructure flake); rebooting the simulator and running the tests once more." >&2
+  mv "$log" "$log.attempt1"
+  reset_simulator 0
   attempt "$@"
   status=$?
 fi
