@@ -34,7 +34,9 @@ import kotlinx.serialization.json.JsonElement
     val kind: String,
     val label: String? = null,
     val channelId: String? = null,
+    val peerDisplayName: String? = null,
     val loungeAgent: ChannelLoungeAgent? = null,
+    val threadChannelId: String? = null,
 )
 
 @Serializable
@@ -58,6 +60,19 @@ import kotlinx.serialization.json.JsonElement
     val truncated: Boolean = false,
     val author: WireObjectInboxActor? = null,
     val at: String? = null,
+    val images: Int? = null,
+)
+
+@Serializable
+@RaftCoreInternalApi data class WireObjectActivityReviewTarget(
+    val id: String = "",
+    val comments: Int = 0,
+)
+
+@Serializable
+@RaftCoreInternalApi data class WireObjectUnreadParts(
+    val versions: Int = 0,
+    val comments: Int = 0,
 )
 
 /**
@@ -70,6 +85,7 @@ import kotlinx.serialization.json.JsonElement
     val version: Int,
     val comment: String? = null,
     val wasSettled: Int? = null,
+    val review: WireObjectActivityReviewTarget? = null,
 )
 
 /** `ObjectInboxItem` (summary kept raw: its shape is the kind's, Artifacts `ArtifactCard`). */
@@ -84,6 +100,7 @@ import kotlinx.serialization.json.JsonElement
     val preview: WireObjectInboxPreview? = null,
     val target: WireObjectActivityTarget? = null,
     val unreadCount: Int,
+    val unreadParts: WireObjectUnreadParts? = null,
     val hasMention: Boolean,
     val isFollowing: Boolean,
     val lastActivityAt: String,
@@ -133,8 +150,12 @@ data class ActivityObjectRow(
     val homeKind: String = "",
     val homeLabel: String? = null,
     val homeChannelId: String? = null,
+    /** DM peer display name when `homeKind == "dm"` (slock `ObjectInboxHome.peerDisplayName`). */
+    val homePeerDisplayName: String? = null,
     /** Present when the home channel is an Agent Lounge (slock #18487). */
     val homeLoungeAgent: ChannelLoungeAgent? = null,
+    /** Thread or task channel id when `activity_artifact_tree_v0` is on (slock #20319). */
+    val homeThreadChannelId: String? = null,
     val eventKind: String = "",
     val reason: String = "",
     val actorType: String = "",
@@ -142,10 +163,19 @@ data class ActivityObjectRow(
     val actorName: String? = null,
     val eventAt: String = "",
     val previewText: String? = null,
+    val previewAuthorType: String? = null,
+    val previewAuthorId: String? = null,
+    val previewAuthorName: String? = null,
+    val previewImages: Int? = null,
     val targetVersion: Int? = null,
     val targetComment: String? = null,
     /** `target.wasSettled` (#334): this version took it back to Working from the settle at that version. */
     val targetWasSettled: Int? = null,
+    /** Counted review summary (`target.review` on `eventKind == "review"`). */
+    val targetReviewId: String? = null,
+    val targetReviewComments: Int? = null,
+    val unreadVersions: Int? = null,
+    val unreadComments: Int? = null,
     val isFollowing: Boolean = true,
     val doneFrontierSeq: String = "",
 ) {
@@ -265,7 +295,9 @@ fun activityObjectRowKey(objectKind: String, objectId: String): String = "object
             homeKind = wire.home.kind,
             homeLabel = wire.home.label,
             homeChannelId = wire.home.channelId,
+            homePeerDisplayName = wire.home.peerDisplayName?.trim()?.takeIf { it.isNotEmpty() },
             homeLoungeAgent = wire.home.loungeAgent?.normalized(),
+            homeThreadChannelId = wire.home.threadChannelId?.trim()?.takeIf { it.isNotEmpty() },
             eventKind = wire.latestEvent.eventKind,
             reason = wire.latestEvent.reason,
             actorType = wire.latestEvent.actor.type,
@@ -273,9 +305,17 @@ fun activityObjectRowKey(objectKind: String, objectId: String): String = "object
             actorName = wire.latestEvent.actor.name,
             eventAt = wire.latestEvent.at,
             previewText = wire.preview?.text,
+            previewAuthorType = wire.preview?.author?.type?.trim()?.takeIf { it.isNotEmpty() },
+            previewAuthorId = wire.preview?.author?.id?.trim()?.takeIf { it.isNotEmpty() },
+            previewAuthorName = wire.preview?.author?.name?.trim()?.takeIf { it.isNotEmpty() },
+            previewImages = wire.preview?.images?.takeIf { it > 0 },
             targetVersion = wire.target?.version,
             targetComment = wire.target?.comment,
             targetWasSettled = wire.target?.wasSettled,
+            targetReviewId = wire.target?.review?.id?.trim()?.takeIf { it.isNotEmpty() },
+            targetReviewComments = wire.target?.review?.comments?.takeIf { it >= 1 },
+            unreadVersions = wire.unreadParts?.versions?.takeIf { it >= 0 },
+            unreadComments = wire.unreadParts?.comments?.takeIf { it >= 0 },
             isFollowing = wire.isFollowing,
             doneFrontierSeq = wire.doneFrontierSeq,
         )

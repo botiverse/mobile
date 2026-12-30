@@ -1,6 +1,7 @@
 package build.raft.app
 
 import build.raft.designsystem.text.rememberRaftAutospaced
+import build.raft.app.data.ActivityGroupedEntry
 import build.raft.app.data.ActivityLatestRepliesState
 import build.raft.app.data.ActivityObjectRow
 import build.raft.app.data.ActivityObjectEventVerb
@@ -244,6 +245,8 @@ internal data class ActivityConversationListContext(
     val toAnswerWaitingIndex: ToAnswerWaitingIndex = ToAnswerWaitingIndex.Empty,
     /** Whether `activity_reply_line_v0` is enabled for this server (fail-closed default OFF). */
     val activityReplyLineEnabled: Boolean = false,
+    /** Whether `activity_artifact_tree_v0` is enabled for this server (fail-closed default OFF). */
+    val activityArtifactTreeEnabled: Boolean = false,
     /**
      * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, slock `#19378`/`#19397`): session-scoped
      * live replies, seen watermarks, and locally deleted-for-me reply ids; empty when flag is OFF.
@@ -500,13 +503,66 @@ internal sealed interface ActivityConversationListEntry {
     val key: String
 
     /** [divider]: the hairline above the row (raft-ui draws it only between two adjacent items). */
-    data class Row(val item: InboxItem, val divider: Boolean) : ActivityConversationListEntry {
+    data class Row(
+        val item: InboxItem,
+        val divider: Boolean,
+        val attachedArtifacts: List<InboxItem> = emptyList(),
+        val allAttachedArtifacts: List<InboxItem> = emptyList(),
+        val effectiveRowTime: String? = null,
+    ) : ActivityConversationListEntry {
         override val key: String = item.key
+    }
+
+    /** Header-only DM or channel row brought back by Artifact news (`activity_artifact_tree_v0`). */
+    data class ArtifactHome(
+        val entry: ActivityGroupedEntry.ArtifactHome,
+        val divider: Boolean,
+    ) : ActivityConversationListEntry {
+        override val key: String = entry.key
     }
 
     /** A day's heading over its rows (web slock #13030, [groupActivityRowsByDay]); sticky. */
     data class DayHeading(override val key: String, val label: ActivityDayLabel, val first: Boolean) : ActivityConversationListEntry
 }
+
+/**
+ * Converts grouped entries ([ActivityGroupedEntry]) into day-headed [ActivityConversationListEntry]
+ * slots for the Activity list (`activity_artifact_tree_v0`, `slock#20319`).
+ */
+internal fun activityGroupedConversationListEntries(
+    groupedEntries: List<ActivityGroupedEntry>,
+    timeContext: RaftTimeContext? = null,
+): List<ActivityConversationListEntry> =
+    buildList {
+        groupItemsByActivityDay(groupedEntries, timeContext) { it.sortAt.takeIf(String::isNotBlank) }.forEach { group ->
+            group.label?.let { label -> add(ActivityConversationListEntry.DayHeading(group.key, label, first = isEmpty())) }
+            group.rows.forEachIndexed { index, entry ->
+                val divider = index > 0
+                when (entry) {
+                    is ActivityGroupedEntry.Conversation ->
+                        add(
+                            ActivityConversationListEntry.Row(
+                                item = entry.item,
+                                divider = divider,
+                                attachedArtifacts = entry.artifacts,
+                                allAttachedArtifacts = entry.allArtifacts,
+                                effectiveRowTime = entry.sortAt.takeIf(String::isNotBlank),
+                            )
+                        )
+                    is ActivityGroupedEntry.StandaloneObject ->
+                        add(
+                            ActivityConversationListEntry.Row(
+                                item = entry.item,
+                                divider = divider,
+                                effectiveRowTime = entry.sortAt.takeIf(String::isNotBlank),
+                            )
+                        )
+                    is ActivityGroupedEntry.ArtifactHome ->
+                        add(ActivityConversationListEntry.ArtifactHome(entry = entry, divider = divider))
+                }
+            }
+        }
+    }
 
 /**
  * web `visibleItems` (slock #10785): one row per item in the order the server lists them, under a
@@ -1617,18 +1673,50 @@ internal fun ActivityConversationListRow(
      * only the name, marks, and (for threads/tasks) place label.
      */
     placeholder: Boolean = false,
+    /** Attached Artifact news tiers under this conversation row (`activity_artifact_tree_v0`). */
+    attachedArtifacts: List<InboxItem> = emptyList(),
+    /** Effective row timestamp override (`max(row, allAttachedArtifacts)` so collapsing never re-dates). */
+    effectiveRowTime: String? = null,
+    /** Currently selected Artifact key if it belongs to this row, else null (keeps memoization tight). */
+    selectedArtifactKey: String? = null,
+    /** Server sender profiles & joint channel ids for rendering attached Artifact actors. */
+    artifactSenderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
+    artifactJointChannelIds: Set<String> = emptySet(),
+    /** Suppresses `@` badge from attached Artifacts on the Mentions filter (matching web `InboxRow.tsx`). */
+    suppressAttachedMentionMarker: Boolean = false,
+    onOpenArtifact: ((InboxItem) -> Unit)? = null,
+    onOpenArtifactMenu: ((InboxItem, RaftPopoverAnchor) -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val hairline = colors.lineHairline
     val rowShape = layout.shape
+    val attachedArtifactUnread = remember(attachedArtifacts) { attachedArtifacts.sumOf { it.unreadCount.coerceAtLeast(0) } }
+    val attachedArtifactMention = remember(attachedArtifacts) { attachedArtifacts.any { it.hasMention && it.unreadCount > 0 } }
+    val effectiveModel =
+        remember(model, attachedArtifactUnread, attachedArtifactMention, suppressAttachedMentionMarker) {
+            if (attachedArtifactUnread <= 0 && !attachedArtifactMention) {
+                model
+            } else {
+                val combinedUnread = model.unreadCount + attachedArtifactUnread
+                model.copy(
+                    strong = (combinedUnread > 0 || model.showMarkedUnreadDot) && !model.muted,
+                    unreadCount = combinedUnread,
+                    showUnreadCount = !model.muted && combinedUnread > 0,
+                    showMentionMarker =
+                        model.showMentionMarker ||
+                            (!suppressAttachedMentionMarker && attachedArtifactMention && combinedUnread > 0),
+                )
+            }
+        }
     // One title line and up to [layout.previewLines] excerpt lines, each a fixed slot of its style's
     // line height so an inline face, mark, or CJK fallback glyph never shifts a line box; height
     // follows the laid-out line count when [layout.reservePreviewLines] is false (56dp 1-line, 76dp 2-line).
     val density = LocalDensity.current
     val titleLine = with(density) { typography.subhead.lineHeight.toDp() }
     val bodyLine = with(density) { typography.callout.lineHeight.toDp() }
-    val titleColor = if (model.strong) colors.foreground else colors.foregroundMuted
+    val titleColor = if (effectiveModel.strong) colors.foreground else colors.foregroundMuted
+    // Message line stays muted when the conversation itself is read even if an attached Artifact is unread (Kirby #533).
     val bodyColor = if (model.strong) colors.foreground else colors.foregroundMuted
     val threadFallback = stringResource(Res.string.activity_fallback_thread_update)
     val actionFallback = stringResource(Res.string.activity_fallback_action_required)
@@ -1639,7 +1727,9 @@ internal fun ActivityConversationListRow(
     val latestOnAccessibilityAction by rememberUpdatedState(onAccessibilityAction)
     val accessibilityActions =
         accessibilityActionIds.map { actionId ->
-            CustomAccessibilityAction(activityRowActionLabel(item, actionId)) {
+            CustomAccessibilityAction(
+                activityRowActionLabel(item, actionId, hasUnreadAttachedArtifacts = attachedArtifactUnread > 0)
+            ) {
                 latestOnAccessibilityAction(actionId)
                 true
             }
@@ -1715,7 +1805,7 @@ internal fun ActivityConversationListRow(
         onOpenChange = onSwipeOpenChange,
         onDone = { onSwipeDone?.invoke() },
         onAction = { action -> onSwipeEndAction?.invoke(action) ?: onSwipeEnd?.invoke() },
-        startButton = item.activitySwipeStartButton().takeIf { onSwipeToggleRead != null },
+        startButton = item.activitySwipeStartButton(hasUnreadAttachedArtifacts = attachedArtifactUnread > 0).takeIf { onSwipeToggleRead != null },
         onToggleRead = { onSwipeToggleRead?.invoke() },
         modifier = modifier.fillMaxWidth(),
         onOpenRowPlaced = onSwipeOpenRowPlaced,
@@ -1819,7 +1909,7 @@ internal fun ActivityConversationListRow(
                                         ?: model.title?.toAnnotatedString()
                                         ?: AnnotatedString(fallback),
                                 modifier = Modifier.weight(1f, fill = false),
-                                style = typography.subhead.copy(fontWeight = if (model.strong && hiddenForMeTitle == null) FontWeight.Bold else FontWeight.SemiBold),
+                                style = typography.subhead.copy(fontWeight = if (effectiveModel.strong && hiddenForMeTitle == null) FontWeight.Bold else FontWeight.SemiBold),
                                 color = if (hiddenForMeTitle != null) colors.foregroundHint else titleColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1839,14 +1929,20 @@ internal fun ActivityConversationListRow(
                         }
                         if (!showBodyLine) {
                             ActivityConversationMarks(
-                                model = model,
+                                model = effectiveModel,
                                 marksHeight = titleLine,
                                 taskStatusPixelOnly = layout.twoLinePreview,
                                 taskWaitingPixelOnly = narrowRow,
                                 timeContext = timeContext,
                             )
                         } else if (!hasNoActivity) {
-                            ActivityConversationTime(item, timeContext, pointerHovering || hoverPreview, dated = dated)
+                            ActivityConversationTime(
+                                item = item,
+                                timeContext = timeContext,
+                                pointerHovering = pointerHovering || hoverPreview,
+                                dated = dated,
+                                overrideTimeValue = effectiveRowTime,
+                            )
                         }
                     }
                     if (!showBodyLine && threadChannelText != null) {
@@ -1967,7 +2063,7 @@ internal fun ActivityConversationListRow(
                                 if (model.objectLine == null) (bodyText.length - previewText.length).coerceAtLeast(0) else 0
                             val statusPixelMarks: @Composable () -> Unit = {
                                 ActivityConversationMarks(
-                                    model = model,
+                                    model = effectiveModel,
                                     marksHeight = bodyLine,
                                     taskStatusPixelOnly = true,
                                     taskWaitingPixelOnly = true,
@@ -1997,7 +2093,7 @@ internal fun ActivityConversationListRow(
                                 marksWithStatusPixel = statusPixelMarks.takeIf { statusWordShown },
                                 marks = {
                                     ActivityConversationMarks(
-                                        model = model,
+                                        model = effectiveModel,
                                         marksHeight = bodyLine,
                                         taskStatusPixelOnly = layout.twoLinePreview,
                                         taskWaitingPixelOnly = narrowRow,
@@ -2005,10 +2101,88 @@ internal fun ActivityConversationListRow(
                                     )
                                 },
                             )
+                            val rowTimeForSubrows = effectiveRowTime ?: item.activityRowTimeValue()
+                            val allowArtifactGuide =
+                                item.kind == InboxItemKind.Channel || item.kind == InboxItemKind.DirectMessage
+                            val linkedArtifactIds =
+                                remember(attachedArtifacts, item.latestMessageArtifactIds) {
+                                    if (attachedArtifacts.isEmpty() || item.latestMessageArtifactIds.isEmpty()) {
+                                        emptySet()
+                                    } else {
+                                        item.latestMessageArtifactIds.toHashSet()
+                                    }
+                                }
+                            val newestArtifactLinked =
+                                allowArtifactGuide &&
+                                    (attachedArtifacts.lastOrNull()?.activityObject?.objectId in linkedArtifactIds)
+                            val replyBudget =
+                                remember(model.replyTiers?.replies?.count, attachedArtifacts.size) {
+                                    activityReplyAndArtifactBudget(
+                                        replyCount = model.replyTiers?.replies?.count ?: 0,
+                                        artifactCount = attachedArtifacts.size,
+                                    )
+                                }
                             model.replyTiers?.let { replyTiers ->
-                                ActivityReplyTiers(replyTiers = replyTiers, timeContext = timeContext, dated = dated)
+                                ActivityReplyTiers(
+                                    replyTiers = replyTiers,
+                                    timeContext = timeContext,
+                                    dated = dated,
+                                    rowTime = rowTimeForSubrows,
+                                    maxReplies = replyBudget.maxReplies,
+                                    hideMoreLine = replyBudget.hideReplyMoreLine,
+                                    continueGuide = newestArtifactLinked,
+                                )
                             }
                         }
+                    }
+                    if (attachedArtifacts.isNotEmpty() && onOpenArtifact != null && onOpenArtifactMenu != null) {
+                        val rowTimeForSubrows = effectiveRowTime ?: item.activityRowTimeValue()
+                        val allowArtifactGuide =
+                            !hasNoActivity && (item.kind == InboxItemKind.Channel || item.kind == InboxItemKind.DirectMessage)
+                        val linkedArtifactIds =
+                            remember(attachedArtifacts, item.latestMessageArtifactIds) {
+                                if (attachedArtifacts.isEmpty() || item.latestMessageArtifactIds.isEmpty()) {
+                                    emptySet()
+                                } else {
+                                    item.latestMessageArtifactIds.toHashSet()
+                                }
+                            }
+                        val newestArtifactLinked =
+                            allowArtifactGuide &&
+                                (attachedArtifacts.lastOrNull()?.activityObject?.objectId in linkedArtifactIds)
+                        val parentSender =
+                            remember(item.kind, item.lastMessageSenderId, item.lastMessageSenderName, item.latestActivitySenderId, item.latestActivitySenderName, model.sender) {
+                                if (model.sender == ActivityConversationSender.System) {
+                                    null
+                                } else {
+                                    val senderId =
+                                        if (item.kind == InboxItemKind.Thread) item.latestActivitySenderId else item.lastMessageSenderId
+                                    val senderName =
+                                        if (item.kind == InboxItemKind.Thread) item.latestActivitySenderName else item.lastMessageSenderName
+                                    if (senderId.isNullOrBlank() && senderName.isNullOrBlank()) {
+                                        null
+                                    } else {
+                                        ArtifactTierParentSender(id = senderId, name = senderName)
+                                    }
+                                }
+                            }
+                        ActivityArtifactTiers(
+                            artifacts = attachedArtifacts,
+                            allowGuide = allowArtifactGuide,
+                            linkedIds = linkedArtifactIds,
+                            guideStartsFromReplies = !hasNoActivity && model.replyTiers != null && newestArtifactLinked,
+                            parentSender = parentSender,
+                            selectedArtifactKey = selectedArtifactKey,
+                            senderProfiles = artifactSenderProfiles,
+                            jointChannelIds = artifactJointChannelIds,
+                            timeContext = timeContext,
+                            dated = dated,
+                            rowTime = rowTimeForSubrows,
+                            muted = model.muted,
+                            captureMenuAnchor = captureMenuAnchor,
+                            onOpenArtifact = onOpenArtifact,
+                            onOpenArtifactMenu = onOpenArtifactMenu,
+                        )
                     }
                 }
             }
@@ -2040,7 +2214,7 @@ internal fun ActivityConversationListRow(
 internal const val ActivityRowDoneTag = "activity-row-done"
 
 /** The Done button's box with a finger (raft-ui `icon-md`, 32px); a fine pointer takes the 28dp bar button ([RaftIconButtonSize.Row]). */
-private val ActivityRowDoneButtonBox = 32.dp
+internal val ActivityRowDoneButtonBox = 32.dp
 
 /**
  * How a row's Mark as Done shows (web InboxRowDone; raft-design components/inbox-item.md, Behavior
@@ -2287,14 +2461,15 @@ private var SemanticsPropertyReceiver.activityConversationTimeVisible by Activit
  * at 17:20").
  */
 @Composable
-private fun ActivityConversationTime(
+internal fun ActivityConversationTime(
     item: InboxItem,
     timeContext: RaftTimeContext?,
     pointerHovering: Boolean,
     dated: Boolean = false,
+    overrideTimeValue: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    val timeValue = item.activityRowTimeValue()?.trim().orEmpty()
+    val timeValue = (overrideTimeValue ?: item.activityRowTimeValue())?.trim().orEmpty()
     if (timeValue.isEmpty()) return
     val effectiveContext = currentRaftTimeContext(timeContext)
     val rowTime = activityRowTime(timeValue, effectiveContext)
