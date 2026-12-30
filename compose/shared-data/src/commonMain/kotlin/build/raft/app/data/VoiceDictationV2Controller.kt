@@ -279,9 +279,18 @@ class VoiceDictationComposerSpan(
     val start: Int = insertStart.coerceIn(0, baseText.length)
     val end: Int = insertEnd.coerceIn(start, baseText.length)
 
-    private val selectedText: String = baseText.substring(start, end)
+    private var selectedText: String = baseText.substring(start, end)
     private var prefix: String = baseText.substring(0, start)
     private var suffix: String = baseText.substring(end)
+    private var lastLeadingJoinLen: Int = 0
+    private var lastServerText: String = ""
+    private var lastServerStableLen: Int = 0
+
+    var frozenServerText: String = ""
+        private set
+
+    var userEdited: Boolean = false
+        private set
 
     var hasAppliedText: Boolean = false
         private set
@@ -314,12 +323,169 @@ class VoiceDictationComposerSpan(
         }
     }
 
-    fun onUserEditedComposer(currentComposerText: String? = null) {
+    /**
+     * Reconciles a manual user edit to the composer (`#wg-mobile-sync:#641`, `#triage:#1047`,
+     * `botiverse/slock#20307`):
+     * - Post-stop (`stopping == true`) or opaque composer reset (`currentComposerText == null`):
+     *   latches `ignoreSubsequentText = true` so late refines / fallbacks never overwrite user text.
+     * - Active recording (`stopping == false`, non-null [currentComposerText]):
+     *   - Edit strictly after `spanEnd`: keeps the span intact and updates [suffix].
+     *   - Edit strictly before `spanStart` (or before leading boundary space): shifts [prefix] and
+     *     [lastProvisionalRange] without detaching.
+     *   - Edit inside `[spanStart, spanEnd)` (including clearing the composer): freezes
+     *     [lastServerText] into [frozenServerText] and re-anchors the span so subsequent speech
+     *     appends cleanly after the user's edits without overwriting or resurrecting edited text.
+     */
+    fun onUserEditedComposer(
+        currentComposerText: String? = null,
+        selectionStart: Int? = null,
+        selectionEnd: Int? = null,
+    ) {
         if (currentComposerText != null && currentComposerText == lastComposerText) {
             return
         }
-        ignoreSubsequentText = true
+        if (stopping || currentComposerText == null) {
+            ignoreSubsequentText = true
+            lastProvisionalRange = null
+            return
+        }
+        val prev = lastComposerText
+        val inferredCaret =
+            if (selectionStart == null && selectionEnd == null) {
+                val diff = voiceDictationMinimalDiff(prev, currentComposerText)
+                (diff.replaceStart + diff.insertedText.length).coerceIn(0, currentComposerText.length)
+            } else {
+                null
+            }
+        val selStart = (selectionStart ?: inferredCaret ?: currentComposerText.length).coerceIn(0, currentComposerText.length)
+        val selEnd = (selectionEnd ?: selStart).coerceIn(selStart, currentComposerText.length)
+        userEdited = true
+
+        // Before any text has been written into the current span: re-anchor cleanly without dropping frozenServerText.
+        if (!hasAppliedText) {
+            prefix = currentComposerText.substring(0, selStart)
+            suffix = currentComposerText.substring(selEnd)
+            selectedText = if (frozenServerText.isEmpty()) currentComposerText.substring(selStart, selEnd) else ""
+            lastLeadingJoinLen = 0
+            lastComposerText = currentComposerText
+            lastProvisionalRange = null
+            return
+        }
+
+        val spanStart = prefix.length
+        val spanEnd = (prev.length - suffix.length).coerceIn(spanStart, prev.length)
+
+        // Already detached with no new words rendered yet: keep the insertion point at the end of user's edits.
+        if (spanStart == spanEnd && lastText.isEmpty()) {
+            val (preserved, oldSuffix) = voiceDictationIsSuffixPreserved(prev, currentComposerText, spanStart, spanEnd, selEnd)
+            val nextStart = if (preserved) currentComposerText.length - oldSuffix.length else selStart
+            val nextEnd = if (preserved) nextStart else selEnd
+            prefix = currentComposerText.substring(0, nextStart)
+            suffix = currentComposerText.substring(nextEnd)
+            selectedText = ""
+            lastLeadingJoinLen = 0
+            lastProvisionalRange = null
+            lastComposerText = currentComposerText
+            return
+        }
+
+        // Edit strictly after `spanEnd`: `[0, spanEnd)` stayed completely intact.
+        if (
+            spanEnd <= prev.length &&
+            spanEnd <= currentComposerText.length &&
+            currentComposerText.substring(0, spanEnd) == prev.substring(0, spanEnd)
+        ) {
+            suffix = currentComposerText.substring(spanEnd)
+            lastComposerText = currentComposerText
+            return
+        }
+
+        // Edit strictly before the dictated span: shift `[spanStart, spanEnd)` along with the intact span + suffix.
+        val diffLen = currentComposerText.length - prev.length
+        val shiftedStart = spanStart + diffLen
+        val shiftedEnd = spanEnd + diffLen
+        if (
+            shiftedStart >= 0 &&
+            shiftedEnd <= currentComposerText.length &&
+            currentComposerText.substring(shiftedStart) == prev.substring(spanStart)
+        ) {
+            prefix = currentComposerText.substring(0, shiftedStart)
+            lastProvisionalRange =
+                lastProvisionalRange?.let {
+                    VoiceDictationTextRange(
+                        start = (it.start + diffLen).coerceAtLeast(0),
+                        endExclusive = (it.endExclusive + diffLen).coerceAtLeast(0),
+                    )
+                }
+            lastComposerText = currentComposerText
+            return
+        }
+        if (lastLeadingJoinLen > 0) {
+            val contentStart = minOf(spanEnd, spanStart + lastLeadingJoinLen)
+            val shiftedContentStart = contentStart + diffLen
+            if (
+                shiftedContentStart >= 0 &&
+                shiftedEnd <= currentComposerText.length &&
+                currentComposerText.substring(shiftedContentStart) == prev.substring(contentStart)
+            ) {
+                prefix = currentComposerText.substring(0, shiftedContentStart)
+                lastLeadingJoinLen = 0
+                lastProvisionalRange =
+                    lastProvisionalRange?.let {
+                        VoiceDictationTextRange(
+                            start = (it.start + diffLen).coerceAtLeast(0),
+                            endExclusive = (it.endExclusive + diffLen).coerceAtLeast(0),
+                        )
+                    }
+                lastComposerText = currentComposerText
+                return
+            }
+        }
+
+        // Edit modified or deleted inside `[spanStart, spanEnd)` (including clearing the composer):
+        // freeze everything already handed over to the user and continue appending new speech after the edited span.
+        val (preserved, oldSuffix) = voiceDictationIsSuffixPreserved(prev, currentComposerText, spanStart, spanEnd, selEnd)
+        val nextStart = if (preserved) currentComposerText.length - oldSuffix.length else selStart
+        val nextEnd = if (preserved) nextStart else selEnd
+        frozenServerText = lastServerText
+        prefix = currentComposerText.substring(0, nextStart)
+        suffix = currentComposerText.substring(nextEnd)
+        selectedText = ""
+        lastLeadingJoinLen = 0
+        lastText = ""
+        lastStableLen = 0
+        lastRefined = false
         lastProvisionalRange = null
+        lastComposerText = currentComposerText
+    }
+
+    /** Strips any frozen pre-edit prefix from an HTTP fallback transcript (`slock#20307`). */
+    fun stripDetachedFallbackPrefix(fallbackText: String): String {
+        if (frozenServerText.isEmpty()) return fallbackText
+        val spanStart = prefix.length
+        val spanEnd = (lastComposerText.length - suffix.length).coerceIn(spanStart, lastComposerText.length)
+        val probe =
+            VoiceDictationDetachedMutableState(
+                frozenServerText = frozenServerText,
+                lastSnapshotText = lastText,
+                lastStableLen = lastStableLen,
+                lastLeadingJoinLen = lastLeadingJoinLen,
+                stopping = stopping,
+                spanStart = spanStart,
+                spanEnd = spanEnd,
+            )
+        return when (
+            val extracted =
+                voiceDictationExtractDetachedSnapshot(
+                    state = probe,
+                    normalizedText = fallbackText,
+                    normalizedStableLen = fallbackText.length,
+                    refined = true,
+                )
+        ) {
+            is VoiceDictationDetachedExtractResult.Apply -> extracted.snapshot.text
+            VoiceDictationDetachedExtractResult.Noop -> ""
+        }
     }
 
     fun onOtherDictationWrote(composerText: String) {
@@ -362,18 +528,68 @@ class VoiceDictationComposerSpan(
         refined: Boolean = false,
     ): VoiceDictationComposerUpdate? {
         if (ignoreSubsequentText) return null
-        if (!hasAppliedText && text.isEmpty()) return null
+        val rawStableLen = stableLen.coerceIn(0, text.length)
+        var effectiveText = text
+        var effectiveStableLen = rawStableLen
+        var effectiveRefined = refined
+        if (frozenServerText.isNotEmpty()) {
+            val curSpanStart = prefix.length
+            val curSpanEnd = (lastComposerText.length - suffix.length).coerceIn(curSpanStart, lastComposerText.length)
+            val detachState =
+                VoiceDictationDetachedMutableState(
+                    frozenServerText = frozenServerText,
+                    lastSnapshotText = lastText,
+                    lastStableLen = lastStableLen,
+                    lastLeadingJoinLen = lastLeadingJoinLen,
+                    stopping = stopping,
+                    spanStart = curSpanStart,
+                    spanEnd = curSpanEnd,
+                )
+            val extracted =
+                voiceDictationExtractDetachedSnapshot(
+                    state = detachState,
+                    normalizedText = text,
+                    normalizedStableLen = rawStableLen,
+                    refined = refined,
+                )
+            frozenServerText = detachState.frozenServerText
+            if (detachState.spanStart != curSpanStart) {
+                prefix = lastComposerText.substring(0, detachState.spanStart.coerceIn(0, lastComposerText.length))
+            }
+            lastLeadingJoinLen = detachState.lastLeadingJoinLen
+            lastText = detachState.lastSnapshotText
+            lastStableLen = detachState.lastStableLen
+            if (detachState.clearProvisional) {
+                lastProvisionalRange = null
+            }
+            lastServerText = text
+            lastServerStableLen = rawStableLen
+            when (extracted) {
+                VoiceDictationDetachedExtractResult.Noop -> return null
+                is VoiceDictationDetachedExtractResult.Apply -> {
+                    effectiveText = extracted.snapshot.text
+                    effectiveStableLen = extracted.snapshot.stableLen
+                    effectiveRefined = extracted.snapshot.refined
+                }
+            }
+        } else {
+            lastServerText = text
+            lastServerStableLen = rawStableLen
+        }
 
-        val clampedStableLen = stableLen.coerceIn(0, text.length)
-        val leadingSpace = if (voiceDictationNeedsBoundarySpace(prefix, text)) " " else ""
-        val trailingSpace = if (voiceDictationNeedsBoundarySpace(text, suffix)) " " else ""
-        val inserted = "$leadingSpace$text$trailingSpace"
+        if (!hasAppliedText && effectiveText.isEmpty()) return null
+        if (frozenServerText.isNotEmpty() && effectiveText.isEmpty() && lastText.isEmpty()) return null
+
+        val clampedStableLen = effectiveStableLen.coerceIn(0, effectiveText.length)
+        val leadingSpace = if (voiceDictationNeedsBoundarySpace(prefix, effectiveText)) " " else ""
+        val trailingSpace = if (voiceDictationNeedsBoundarySpace(effectiveText, suffix)) " " else ""
+        val inserted = "$leadingSpace$effectiveText$trailingSpace"
         val nextComposerText = "$prefix$inserted$suffix"
 
         val spanStart = prefix.length
         val textStart = spanStart + leadingSpace.length
         val stableEnd = textStart + clampedStableLen
-        val textEnd = textStart + text.length
+        val textEnd = textStart + effectiveText.length
         val spanEnd = spanStart + inserted.length
         val provisionalRange =
             if (stableEnd < textEnd) {
@@ -383,9 +599,10 @@ class VoiceDictationComposerSpan(
             }
 
         hasAppliedText = true
-        lastText = text
+        lastLeadingJoinLen = leadingSpace.length
+        lastText = effectiveText
         lastStableLen = clampedStableLen
-        lastRefined = refined
+        lastRefined = effectiveRefined
         lastComposerText = nextComposerText
         lastProvisionalRange = provisionalRange
 
@@ -398,7 +615,7 @@ class VoiceDictationComposerSpan(
             textEnd = textEnd,
             caretOffset = textEnd,
             stableLen = clampedStableLen,
-            refined = refined,
+            refined = effectiveRefined,
             selectionEndOffset = textEnd,
             provisionalRange = provisionalRange,
         )
@@ -412,9 +629,10 @@ class VoiceDictationComposerSpan(
             lastText = ""
             lastStableLen = 0
             lastRefined = false
-            val restored = "$prefix$selectedText$suffix"
+            val keptSelected = if (userEdited) "" else selectedText
+            val restored = "$prefix$keptSelected$suffix"
             val restoredStart = prefix.length
-            val restoredEnd = restoredStart + selectedText.length
+            val restoredEnd = restoredStart + keptSelected.length
             lastComposerText = restored
             lastProvisionalRange = null
             return VoiceDictationComposerUpdate(
@@ -1137,9 +1355,13 @@ class VoiceDictationV2Controller(
         discardCallback?.let { (callback, update) -> callback(update) }
     }
 
-    fun onUserEditedComposer(currentComposerText: String? = null) {
+    fun onUserEditedComposer(
+        currentComposerText: String? = null,
+        selectionStart: Int? = null,
+        selectionEnd: Int? = null,
+    ) {
         legacy?.let {
-            it.onUserEditedComposer(currentComposerText)
+            it.onUserEditedComposer(currentComposerText, selectionStart, selectionEnd)
             return
         }
         var hasLiveSession = false
@@ -1149,17 +1371,17 @@ class VoiceDictationV2Controller(
                 val activeTag = activeAppKey?.let(sessionsByKey::get)
                 if (activeTag != null) {
                     hasLiveSession = true
-                    val wasIgnored = activeTag.span.ignoreSubsequentText
-                    activeTag.span.onUserEditedComposer(currentComposerText)
-                    if (activeTag.span.ignoreSubsequentText && (!wasIgnored || stateFlow.value.provisionalRange != null)) {
-                        stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+                    activeTag.span.onUserEditedComposer(currentComposerText, selectionStart, selectionEnd)
+                    val nextProvisional = activeTag.span.lastProvisionalRange
+                    if (stateFlow.value.provisionalRange != nextProvisional) {
+                        stateFlow.value = stateFlow.value.copy(provisionalRange = nextProvisional)
                     }
                 }
                 val bgKey = backgroundAppKey
                 val bgTag = bgKey?.let(sessionsByKey::get)
                 if (bgTag != null) {
                     hasLiveSession = true
-                    bgTag.span.onUserEditedComposer(currentComposerText)
+                    bgTag.span.onUserEditedComposer(currentComposerText, selectionStart, selectionEnd)
                     if (bgTag.span.ignoreSubsequentText) {
                         if (submitFlushAppKey != null && submitFlushAppKey == bgKey) {
                             cancelPendingSubmitFlush = true
@@ -1171,7 +1393,7 @@ class VoiceDictationV2Controller(
                 }
                 fallbackAppKeys.filter { key ->
                     val tag = sessionsByKey[key] ?: return@filter false
-                    tag.span.onUserEditedComposer(currentComposerText)
+                    tag.span.onUserEditedComposer(currentComposerText, selectionStart, selectionEnd)
                     tag.span.ignoreSubsequentText
                 }
             }
@@ -1389,7 +1611,7 @@ class VoiceDictationV2Controller(
                             tag.span.applyText(
                                 text = transcript.text,
                                 stableLen = transcript.text.length,
-                                refined = transcript.refined,
+                                refined = transcript.refined || tag.span.frozenServerText.isNotEmpty(),
                             ) ?: return DictationApplyResult.DiscardedUserEdited
                         notifyOtherDictationSpansLocked(writer = tag.span, composerText = applied.composerText)
                         if (activeAppKey == null) {

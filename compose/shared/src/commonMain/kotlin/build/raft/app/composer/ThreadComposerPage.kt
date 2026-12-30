@@ -3278,7 +3278,11 @@ private fun ThreadComposerContentLeafBody(
                 val shouldMeasureFirstChar = firstCharLatencyTracker.onUserTextChanged(previousText, snapshot.text)
                 val firstCharStartedAt = if (shouldMeasureFirstChar) TimeSource.Monotonic.markNow() else null
                 editorOwner.markObserved(snapshot, publishedText = snapshot.text)
-                currentVoiceDictationHost?.controller?.onUserEditedComposer(snapshot.text)
+                currentVoiceDictationHost?.controller?.onUserEditedComposer(
+                    currentComposerText = snapshot.text,
+                    selectionStart = snapshot.selection.min,
+                    selectionEnd = snapshot.selection.max,
+                )
                 currentOnEvent("change", snapshot.text, currentAsTask, encodeThreadComposerCompositionMeta(activeComp))
                 val cfg = currentMentionNicknamesConfig
                 if (cfg != null) {
@@ -4945,7 +4949,9 @@ private fun ThreadComposerContentLeafBody(
                                         onFocusedChanged = { focused = it }
                                     )
                                     currentVoiceDictationHost?.controller?.onUserEditedComposer(
-                                        if (blockId == voiceDictationQuoteBlockId) activeState.text.toString() else null,
+                                        currentComposerText = if (blockId == voiceDictationQuoteBlockId) activeState.text.toString() else null,
+                                        selectionStart = if (blockId == voiceDictationQuoteBlockId) activeState.selection.min else null,
+                                        selectionEnd = if (blockId == voiceDictationQuoteBlockId) activeState.selection.max else null,
                                     )
                                     emitChange(nextText = serialized)
                                 },
