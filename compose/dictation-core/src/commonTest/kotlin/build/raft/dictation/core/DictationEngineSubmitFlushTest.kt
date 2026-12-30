@@ -8,7 +8,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -749,5 +753,45 @@ class DictationEngineSubmitFlushTest {
             assertFalse(failed.usedFallback)
             engine.dispose()
         }
+    }
+
+    @Test
+    fun finishForSubmitStillClosesSocketAndStopsRecorderWhenComposerScopeCancelsImmediately() = runTest {
+        val sockets = mutableListOf<FakeSocket>()
+        val recorder = FakeAudioSource()
+        val composerScope = CoroutineScope(coroutineContext.minusKey(Job) + SupervisorJob())
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { DictationPermitResult.Issued(wsPermit()) },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { recorder },
+                        clock = { testScheduler.currentTime },
+                        encoderDispatcher = null,
+                    ),
+                config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L),
+                scope = composerScope,
+            )
+
+        engine.start(
+            DictationStartRequest(scopeKey = "srv-1"),
+            DictationTranscriptSink { DictationApplyResult.Applied },
+        )
+        runCurrent()
+        val socket = sockets.single()
+        socket.pushText("""{"deck":"ready"}""")
+        socket.pushText("""{"deck":"text","text":"hello","stable_len":5,"refined":true}""")
+        runCurrent()
+
+        // Mirror composer submit closing a sheet/route on the same frame: finishForSubmit() runs
+        // immediately followed by cancelling the composable CoroutineScope (#wg-live:#102).
+        engine.finishForSubmit()
+        composerScope.cancel()
+        runCurrent()
+
+        assertTrue(recorder.stopCalls >= 1)
+        assertTrue(socket.closed)
+        assertEquals(DICTATION_CLOSE_REASON_SUBMIT, socket.closeReason)
     }
 }

@@ -157,8 +157,10 @@ internal class KtorRaftWebSocketSession(
                 if (closed) return@withLock
                 closed = true
                 try {
-                    session.close(CloseReason(safeCode, safeReason))
-                    awaitOutgoingCloseFlush()
+                    withTimeoutOrNull(closeFlushTimeoutMillis) {
+                        session.close(CloseReason(safeCode, safeReason))
+                        awaitOutgoingCloseFlush()
+                    }
                 } catch (_: Throwable) {
                     // Already gone.
                 } finally {
@@ -180,18 +182,16 @@ internal class KtorRaftWebSocketSession(
      * socket cleanly before cancelling `session`.
      */
     private suspend fun awaitOutgoingCloseFlush() {
-        withTimeoutOrNull(closeFlushTimeoutMillis) {
-            val engineChildren =
-                session.coroutineContext[Job]
-                    ?.children
-                    ?.filter { it !== incomingJob }
-                    ?.toList()
-                    .orEmpty()
-            if (engineChildren.isNotEmpty()) {
-                engineChildren.forEach { it.join() }
-            } else {
-                runCatching { session.closeReason.await() }
-            }
+        val engineChildren =
+            session.coroutineContext[Job]
+                ?.children
+                ?.filter { it !== incomingJob }
+                ?.toList()
+                .orEmpty()
+        if (engineChildren.isNotEmpty()) {
+            engineChildren.forEach { it.join() }
+        } else {
+            runCatching { session.closeReason.await() }
         }
     }
 }

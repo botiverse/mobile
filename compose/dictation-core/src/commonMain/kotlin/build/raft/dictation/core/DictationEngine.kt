@@ -5,9 +5,11 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -5571,17 +5574,30 @@ class DictationEngine(
         cancelRunJobAfterClose: Boolean,
         trackRecorderCleanup: Boolean,
     ): Job {
-        val cleanupJob =
-            scope.launch {
-                withContext(NonCancellable) {
-                    session.stopRecorderOnce()
-                    session.closeSocketOnce()
-                    if (cancelRunJobAfterClose) {
-                        runJob?.cancel()
-                    }
-                    runCatching { runJob?.join() }
-                    session.cleanupResources()
+        val cleanupBody: suspend CoroutineScope.() -> Unit = {
+            withContext(NonCancellable) {
+                session.stopRecorderOnce()
+                session.closeSocketOnce()
+                if (cancelRunJobAfterClose) {
+                    runJob?.cancel()
                 }
+                runCatching { runJob?.join() }
+                session.cleanupResources()
+            }
+        }
+        // Start UNDISPATCHED so `withContext(NonCancellable)` is entered synchronously before
+        // `finishForSubmit()` / `cancel()` returns; otherwise disposing a composable scope on the
+        // same frame cancels `cleanupJob` before `closeSocketOnce()` runs (#wg-live:#102). When
+        // `scope` is already inactive, run teardown on a detached one-shot scope inheriting the
+        // dispatcher so the WebSocket and recorder are still closed reliably.
+        val cleanupJob =
+            if (scope.isActive) {
+                scope.launch(start = CoroutineStart.UNDISPATCHED, block = cleanupBody)
+            } else {
+                val detachedJob = SupervisorJob()
+                CoroutineScope(scope.coroutineContext.minusKey(Job) + detachedJob)
+                    .launch(start = CoroutineStart.UNDISPATCHED, block = cleanupBody)
+                    .also { job -> job.invokeOnCompletion { detachedJob.cancel() } }
             }
         if (cancelRunJobAfterClose && cleanupJob.isCancelled) {
             runJob?.cancel()
