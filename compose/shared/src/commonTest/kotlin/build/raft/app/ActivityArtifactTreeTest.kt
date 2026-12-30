@@ -9,14 +9,6 @@ import build.raft.app.data.RaftClientConfigAppHosts
 import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS
-import build.raft.app.data.WireObjectActivityReviewTarget
-import build.raft.app.data.WireObjectActivityTarget
-import build.raft.app.data.WireObjectInboxActor
-import build.raft.app.data.WireObjectInboxEvent
-import build.raft.app.data.WireObjectInboxHome
-import build.raft.app.data.WireObjectInboxItem
-import build.raft.app.data.WireObjectInboxPreview
-import build.raft.app.data.WireObjectUnreadParts
 import build.raft.app.data.activityArtifactCommentExcerpt
 import build.raft.app.data.activityObjectRowKey
 import build.raft.app.data.combinedUnreadCount
@@ -36,6 +28,7 @@ import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMutationResult
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -231,44 +224,45 @@ class ActivityArtifactTreeTest {
     @OptIn(RaftCoreInternalApi::class)
     @Test
     fun parseActivityObjectInboxItemReadsTreeFieldsAndCommentExcerptRules() {
-        val wire =
-            WireObjectInboxItem(
-                objectKind = "artifact",
-                objectId = "pt_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-                home =
-                    WireObjectInboxHome(
-                        kind = "dm",
-                        label = "@Milo",
-                        channelId = "dm-1",
-                        peerDisplayName = "Milo Lin",
-                        threadChannelId = "thread-9",
-                    ),
-                latestEvent =
-                    WireObjectInboxEvent(
-                        eventKind = "version",
-                        reason = "following",
-                        actor = WireObjectInboxActor(type = "agent", id = "a-1", name = "Remy"),
-                        at = "2026-07-01T10:15:00.000Z",
-                    ),
-                preview =
-                    WireObjectInboxPreview(
-                        text = "Section 3 fixed",
-                        author = WireObjectInboxActor(type = "user", id = "u-2", name = "Vera"),
-                        images = 2,
-                    ),
-                target =
-                    WireObjectActivityTarget(
-                        version = 4,
-                        review = WireObjectActivityReviewTarget(id = "rev-1", comments = 3),
-                    ),
-                unreadCount = 2,
-                unreadParts = WireObjectUnreadParts(versions = 1, comments = 1),
-                hasMention = false,
-                isFollowing = true,
-                lastActivityAt = "2026-07-01T10:15:00.000Z",
-                doneFrontierSeq = "42",
+        val wireJson =
+            Json.parseToJsonElement(
+                """
+                {
+                  "kind": "object",
+                  "objectKind": "artifact",
+                  "objectId": "pt_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                  "home": {
+                    "kind": "dm",
+                    "label": "@Milo",
+                    "channelId": "dm-1",
+                    "peerDisplayName": "Milo Lin",
+                    "threadChannelId": "thread-9"
+                  },
+                  "latestEvent": {
+                    "eventKind": "version",
+                    "reason": "following",
+                    "actor": { "type": "agent", "id": "a-1", "name": "Remy" },
+                    "at": "2026-07-01T10:15:00.000Z"
+                  },
+                  "preview": {
+                    "text": "Section 3 fixed",
+                    "author": { "type": "user", "id": "u-2", "name": "Vera" },
+                    "images": 2
+                  },
+                  "target": {
+                    "version": 4,
+                    "review": { "id": "rev-1", "comments": 3 }
+                  },
+                  "unreadCount": 2,
+                  "unreadParts": { "versions": 1, "comments": 1 },
+                  "hasMention": false,
+                  "isFollowing": true,
+                  "lastActivityAt": "2026-07-01T10:15:00.000Z",
+                  "doneFrontierSeq": "42"
+                }
+                """.trimIndent(),
             )
-        val parsed = parseActivityObjectInboxItem(wire)
+        val parsed = assertNotNull(parseActivityObjectInboxItem(wireJson))
         val obj = assertNotNull(parsed.activityObject)
         assertEquals("Milo Lin", obj.homePeerDisplayName)
         assertEquals("thread-9", obj.homeThreadChannelId)

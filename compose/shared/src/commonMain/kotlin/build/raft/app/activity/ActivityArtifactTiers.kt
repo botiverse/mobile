@@ -338,15 +338,6 @@ private fun rememberArtifactCompactTierCopy(
 }
 
 /**
- * Child Artifact lines attached under a conversation row or header-only `ArtifactHome` row
- * (`activity_artifact_tree_v0`, `botiverse/slock#20319` + `#20337`, `raft-design#1747`/`#1751`).
- *
- * [artifacts] must be sorted oldest -> newest so `artifacts.last()` is always the newest item at
- * the bottom. When 2+ Artifacts are present, collapsed state shows `"N more Artifacts updated"` +
- * the newest Artifact; tapping expands the older ones in-place between the `"Hide the other N
- * Artifacts"` button and the newest Artifact.
- */
-/**
  * Whether the `"N more Artifacts updated"` / `"Hide the other N Artifacts"` summary line runs a
  * vertical tree-guide bar past itself (web `ActivityArtifactTiers.tsx`): only when the newest
  * Artifact below is guided AND (collapsed OR every expanded older Artifact above it is guided), so
@@ -359,6 +350,15 @@ internal fun activityArtifactMorePassesGuide(
     olderAllGuided: Boolean,
 ): Boolean = hiddenCount > 0 && newestGuided && (!expanded || olderAllGuided)
 
+/**
+ * Child Artifact lines attached under a conversation row or header-only `ArtifactHome` row
+ * (`activity_artifact_tree_v0`, `botiverse/slock#20319` + `#20337`, `raft-design#1747`/`#1751`).
+ *
+ * [artifacts] must be sorted oldest -> newest so `artifacts.last()` is always the newest item at
+ * the bottom. When 2+ Artifacts are present, collapsed state shows `"N more Artifacts updated"` +
+ * the newest Artifact; tapping expands the older ones in-place between the `"Hide the other N
+ * Artifacts"` button and the newest Artifact.
+ */
 @Composable
 internal fun ActivityArtifactTiers(
     artifacts: List<InboxItem>,
