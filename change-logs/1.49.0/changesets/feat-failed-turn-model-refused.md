@@ -3,6 +3,7 @@ type: added
 area: chat
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 7287
 ---
 
 ## zh-CN
