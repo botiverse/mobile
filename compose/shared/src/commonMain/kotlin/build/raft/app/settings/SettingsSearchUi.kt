@@ -294,6 +294,7 @@ internal fun settingsSearchContext(
     flags: SharedServerFeatureFlags,
     serverId: String?,
     notificationSettings: RaftNotificationAccountSettings? = null,
+    translationAvailable: Boolean = false,
 ): RaftSettingsSearchContext {
     val server = serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
     fun flag(key: String) = server != null && flags.isEnabled(server, key)
@@ -303,6 +304,7 @@ internal fun settingsSearchContext(
         publicServer = flag(PUBLIC_SERVER_FEATURE_FLAG_KEY),
         serverSso = flag(SERVER_SSO_FEATURE_FLAG_KEY),
         followedThreadReplies = notificationSettings?.followedThreadRepliesSupported == true,
+        translationAvailable = translationAvailable,
     )
 }
 

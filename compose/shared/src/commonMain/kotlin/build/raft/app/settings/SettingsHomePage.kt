@@ -8349,13 +8349,35 @@ private fun RaftAppShellReadyContent(
                         val settingsNotificationAccount by
                             build.raft.app.data.RaftNotificationAccountSettingsStore.state.collectAsState()
                         val settingsNotificationSettings = settingsNotificationAccount.settings
+                        // Translation mode is findable only when the current server has a configured
+                        // translation provider (#triage:#1060).
+                        val settingsTranslationState by sharedStores.messageTranslationStore.state.collectAsState()
+                        val normalizedSettingsServerId = readyServerId?.trim()?.takeIf(String::isNotEmpty)
+                        LaunchedEffect(active, normalizedSettingsServerId) {
+                            if (active && normalizedSettingsServerId != null) {
+                                sharedStores.messageTranslationStore.ensureSettingsLoaded()
+                            }
+                        }
+                        val settingsTranslationAvailable =
+                            settingsTranslationState.settings.let { settings ->
+                                settings.loaded &&
+                                    settings.serverId == normalizedSettingsServerId &&
+                                    settings.providerAvailable
+                            }
                         val settingsSearchContext =
-                            remember(settingsSession, readyServerId, settingsFeatureFlagRevision, settingsNotificationSettings) {
+                            remember(
+                                settingsSession,
+                                readyServerId,
+                                settingsFeatureFlagRevision,
+                                settingsNotificationSettings,
+                                settingsTranslationAvailable,
+                            ) {
                                 settingsSearchContext(
                                     settingsSession,
                                     sharedStores.serverFeatureFlags,
                                     readyServerId,
                                     notificationSettings = settingsNotificationSettings,
+                                    translationAvailable = settingsTranslationAvailable,
                                 )
                             }
                         val settingsSearchServerName = settingsSession?.settingsThemeServer()?.name.orEmpty()

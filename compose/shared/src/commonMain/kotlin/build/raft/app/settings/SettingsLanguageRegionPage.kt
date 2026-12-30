@@ -146,14 +146,16 @@ internal fun SettingsLanguageRegionContent(
                         }
                     }
                 }
-                item {
-                    SettingsLanguagePreferenceCard(
-                        snapshot = snapshot,
-                        actionState = actionState,
-                        pick = pick,
-                        busy = busy,
-                        onPick = onPick
-                    )
+                if (snapshot.translationAvailable) {
+                    item {
+                        SettingsLanguagePreferenceCard(
+                            snapshot = snapshot,
+                            actionState = actionState,
+                            pick = pick,
+                            busy = busy,
+                            onPick = onPick
+                        )
+                    }
                 }
                 item {
                     SettingsDateTimePreferenceCard(

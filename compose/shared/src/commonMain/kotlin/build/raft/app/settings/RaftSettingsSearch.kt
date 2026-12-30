@@ -58,6 +58,12 @@ internal data class RaftSettingsSearchContext(
      * Not loaded yet, or a server that does not send the field: no row, so nothing to find.
      */
     val followedThreadReplies: Boolean = false,
+    /**
+     * Language & Region > Translation mode is shown: the current server reports a configured
+     * translation provider (`translationAvailable == true`). Not loaded yet, or unconfigured:
+     * the translation card is hidden, so nothing to find (#triage:#1060).
+     */
+    val translationAvailable: Boolean = false,
 ) {
     internal val normalizedRole: String? get() = role?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
@@ -143,6 +149,7 @@ internal val RaftSettingsSearchEntries: List<RaftSettingsSearchEntry> =
             "language-region",
             words(listOf("translate", "translation"), listOf("翻译", "自动翻译")),
             LanguageRegion,
+            shown = { it.translationAvailable },
         ),
         RaftSettingsSearchEntry(
             "time-format",
