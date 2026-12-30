@@ -3,6 +3,7 @@ type: fixed
 area: tasks
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 7290
 ---
 
 ## zh-CN
