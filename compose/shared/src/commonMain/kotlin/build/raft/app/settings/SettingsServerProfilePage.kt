@@ -1445,7 +1445,11 @@ internal fun ScreenLoadState<SettingsServerSnapshot>.toServerPayload(
                                 "openAdministration",
                                 RaftLucideIconName.Shield,
                                 "Administration",
-                                "Manage admins, invites, join links, pre-join agreement, onboarding, member permissions, translation, and sidebar order.",
+                                if (snapshot?.translation?.translationAvailable == true) {
+                                    "Manage admins, invites, join links, pre-join agreement, onboarding, member permissions, translation, and sidebar order."
+                                } else {
+                                    "Manage admins, invites, join links, pre-join agreement, onboarding, member permissions, and sidebar order."
+                                },
                                 status = "Open",
                                 enabled = true
                             )

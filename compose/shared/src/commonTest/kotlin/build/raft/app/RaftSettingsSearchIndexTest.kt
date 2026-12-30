@@ -112,7 +112,19 @@ class RaftSettingsSearchIndexTest {
         val admin = ids(RaftSettingsSearchContext(phoneRows, role = "admin"))
         assertFalse("single-sign-on" in admin) // server_sso_v1 off
         assertFalse("public-access" in admin) // owner only, and public_server_v0 off
+        assertFalse("translation-mode" in admin) // translation provider unavailable
         assertTrue("invite-links" in admin)
+    }
+
+    @Test
+    fun translationModeFollowsServerTranslationAvailability() {
+        assertFalse("translation-mode" in ids(RaftSettingsSearchContext(phoneRows, role = "member")))
+        assertFalse(
+            "translation-mode" in ids(RaftSettingsSearchContext(phoneRows, role = "member", translationAvailable = false))
+        )
+        assertTrue(
+            "translation-mode" in ids(RaftSettingsSearchContext(phoneRows, role = "member", translationAvailable = true))
+        )
     }
 
     @Test

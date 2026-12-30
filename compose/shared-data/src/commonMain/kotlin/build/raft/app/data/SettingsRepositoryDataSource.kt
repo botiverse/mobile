@@ -1097,7 +1097,7 @@ class RealSettingsRepository(
         val onboardingSnapshot = (onboarding as? DataResult.Content)?.data
         val translationSnapshot = (translation as? DataResult.Content)?.data
         val sidebarOrderSnapshot = (sidebarOrder as? DataResult.Content)?.data
-        val sections = listOf(
+        val sections = listOfNotNull(
             SettingsServerSectionSnapshot(
                 key = "admins",
                 title = Res.string.settings_section_admins_title.desc(),
@@ -1150,13 +1150,17 @@ class RealSettingsRepository(
                 },
                 state = if (canManageServer) SettingsSectionAvailability.Available else SettingsSectionAvailability.NoPermission
             ),
-            SettingsServerSectionSnapshot(
-                key = "translation",
-                title = Res.string.settings_section_translation_title.desc(),
-                detail = translationSectionDetail(translation, translationSnapshot),
-                state = translation.sectionState(translationSnapshot == null),
-                errorPresentation = translation.errorPresentationOrNull()
-            ),
+            if (translationSnapshot?.translationAvailable == true) {
+                SettingsServerSectionSnapshot(
+                    key = "translation",
+                    title = Res.string.settings_section_translation_title.desc(),
+                    detail = translationSectionDetail(translation, translationSnapshot),
+                    state = translation.sectionState(translationSnapshot == null),
+                    errorPresentation = translation.errorPresentationOrNull()
+                )
+            } else {
+                null
+            },
             SettingsServerSectionSnapshot(
                 key = "sidebar_order",
                 title = Res.string.settings_section_sidebar_order_title.desc(),
@@ -4195,7 +4199,8 @@ private fun SettingsLanguageRegionAccountPreferences.toLanguageRegionSnapshot(
                         ),
                     available = true
                 )
-            }
+            },
+        translationAvailable = providerAvailable
     )
 }
 

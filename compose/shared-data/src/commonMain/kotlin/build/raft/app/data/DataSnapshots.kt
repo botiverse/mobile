@@ -3735,7 +3735,8 @@ data class SettingsLanguageRegionSnapshot(
                     SettingsMobileSelectionOptionSnapshot(TranslationDisplayPreference.Original.wireValue, "Original"),
                     SettingsMobileSelectionOptionSnapshot(TranslationDisplayPreference.Bilingual.wireValue, "Bilingual")
                 )
-        )
+        ),
+    val translationAvailable: Boolean = true
 )
 
 data class SettingsLanguageRegionAccountPreferences(

@@ -333,6 +333,7 @@ class SettingsRepositoryDataSourceTest {
         val languageRegion = repository.getLanguageRegionSettings()
 
         assertTrue(languageRegion is DataResult.Content)
+        assertEquals(true, languageRegion.data.translationAvailable)
         assertEquals(true, languageRegion.data.serverTranslation.enabled)
         assertEquals(false, languageRegion.data.autoTranslation.enabled)
         assertEquals(true, languageRegion.data.autoTranslation.available)
@@ -366,6 +367,7 @@ class SettingsRepositoryDataSourceTest {
         val languageRegion = repository.getLanguageRegionSettings()
 
         assertTrue(languageRegion is DataResult.Content)
+        assertEquals(false, languageRegion.data.translationAvailable)
         assertEquals(false, languageRegion.data.serverTranslation.enabled)
         assertEquals("original", languageRegion.data.translationDisplay.selectedKey)
         assertTrue(languageRegion.data.translationDisplay.available)
@@ -1035,6 +1037,7 @@ class SettingsRepositoryDataSourceTest {
                     agentsJson = """[{"id":"agent-1","name":"onboarding-agent","displayName":"Onboarding Agent","status":"idle"}]""",
                     invitesJson = """[{"id":"invite-1","invitedEmail":"new@slock.ai","createdAt":"2026-05-09T00:00:00Z"}]""",
                     joinLinksJson = """[{"id":"join-1","token":"token-123456789","createdAt":"2026-05-09T00:00:00Z","expiresAt":"2026-06-01T00:00:00Z","maxUses":10,"useCount":2}]""",
+                    translationJson = """{"translationEnabled":false,"translationAvailable":true,"canManageTranslation":true}""",
                     notificationSettingsJson = """{"serverPushMuted":true}"""
                 )
             )
@@ -1068,6 +1071,23 @@ class SettingsRepositoryDataSourceTest {
         assertEquals("/join/token-123456789", serverSnapshot.joinLinks.single().url)
         assertEquals(SettingsSectionAvailability.Available, serverSnapshot.sections.first { it.key == "pending_invites" }.state)
         assertEquals(SettingsSectionAvailability.Available, serverSnapshot.sections.first { it.key == "join_links" }.state)
+    }
+
+    @Test
+    fun serverSettingsHidesTranslationSectionWhenProviderUnavailable() = runBlocking {
+        val repository =
+            RealSettingsRepository(
+                sampleStore(),
+                FakeSettingsNetworkClient(
+                    translationJson = """{"translationEnabled":false,"translationAvailable":false,"canManageTranslation":true}"""
+                )
+            )
+
+        val server = repository.getServerSettings()
+
+        assertTrue(server is DataResult.Content)
+        assertTrue(server.data.sections.none { it.key == "translation" })
+        assertEquals(false, server.data.translation?.translationAvailable)
         assertTrue(serverSnapshot.sections.all { it.state != SettingsSectionAvailability.Unavailable })
     }
 
