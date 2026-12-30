@@ -2274,7 +2274,7 @@ class SettingsRepositoryDataSourceTest {
     }
 
     @Test
-    fun sidebarOrderPatchEvictsPrePatchInFlightGetSoPostPatchReadFetchesFresh() = runBlocking {
+    fun sidebarOrderPatchEvictsPrePatchInFlightGetSoPostPatchReadFetchesFresh(): Unit = runBlocking {
         val prePatchGetStarted = CompletableDeferred<Unit>()
         val releasePrePatchGet = CompletableDeferred<Unit>()
         var getCalls = 0
@@ -2311,6 +2311,7 @@ class SettingsRepositoryDataSourceTest {
 
         releasePrePatchGet.complete(Unit)
         assertIs<DataResult.Content<SettingsServerSidebarOrderSnapshot>>(prePatchGet.await())
+        Unit
     }
 
     private fun sampleStore(session: StoredAuthSession = sampleSession()): RaftAuthSessionStore =
