@@ -5175,8 +5175,7 @@ private data class HomeNotificationAuthority(
         val normalized = reason?.trim().orEmpty().removePrefix("realtime_")
         return normalized != "sync_changes" &&
             normalized != build.raft.app.data.realtime.RealtimeSocketEvents.ComputerUpgradeProgress &&
-            normalized != build.raft.app.data.realtime.RealtimeSocketEvents.ComputerUpgradeDone &&
-            normalized != build.raft.app.data.realtime.RealtimeSocketEvents.MachineUpgradeRequest
+            normalized != build.raft.app.data.realtime.RealtimeSocketEvents.ComputerUpgradeDone
     }
 
     private fun Job.isPendingOrActive(): Boolean = !isCompleted && !isCancelled

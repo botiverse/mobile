@@ -581,8 +581,18 @@ interface RaftComputersApi {
 @RaftCoreInternalApi fun parseSyncedComputerRow(row: kotlinx.serialization.json.JsonObject): ComputerSummary? =
     runCatching { computersApiJson.decodeFromJsonElement(ComputerDto.serializer(), row).toSummary() }.getOrNull()
 
+/** Parses a `machine:upgrade-request` realtime event's `upgradeRequest` object (`slock#20321`). */
+@RaftCoreInternalApi fun parseComputerUpgradeRequestSnapshot(
+    element: kotlinx.serialization.json.JsonElement?,
+): SettingsComputerUpgradeRequestSnapshot? {
+    val obj = element as? kotlinx.serialization.json.JsonObject ?: return null
+    return runCatching { computersApiJson.decodeFromJsonElement(ComputerUpgradeRequestDto.serializer(), obj).toSnapshot() }
+        .getOrNull()
+}
+
 @RaftCoreInternalApi class RaftComputersApiClient(
-    private val transport: RaftComputersApi
+    private val transport: RaftComputersApi,
+    private val ownOperations: OwnComputerOperationTracker = ProcessOwnComputerOperations.tracker,
 ) {
     suspend fun machines(
         serverId: ServerId,
@@ -636,11 +646,27 @@ interface RaftComputersApi {
 
     /** Restart a managed Computer's service; the result arrives later as `computer:restart:done`. */
     suspend fun restartComputer(serverId: ServerId, machineId: String): DataResult<ComputerRestartSummary> {
-        val response = transport.controlComputer(serverId, machineId, COMPUTER_CONTROL_RESTART, buildComputerRestartBody())
-        if (!response.isSuccessful) return response.toComputerControlError()
-        return response.mapComputersBody("computer_restart_contract_mismatch", ComputerRestartResponseDto.serializer()) { wire ->
-            if (!wire.ok) null else ComputerRestartSummary(requestId = wire.requestId?.takeIf { it.isNotBlank() }, queued = wire.queued)
+        val token = ownOperations.recordRestartStarted(serverId.value, machineId)
+        val result =
+            try {
+                val response = transport.controlComputer(serverId, machineId, COMPUTER_CONTROL_RESTART, buildComputerRestartBody())
+                if (!response.isSuccessful) {
+                    response.toComputerControlError()
+                } else {
+                    response.mapComputersBody("computer_restart_contract_mismatch", ComputerRestartResponseDto.serializer()) { wire ->
+                        if (!wire.ok) null else ComputerRestartSummary(requestId = wire.requestId?.takeIf { it.isNotBlank() }, queued = wire.queued)
+                    }
+                }
+            } catch (throwable: Throwable) {
+                ownOperations.clearRestart(serverId.value, machineId, token)
+                throw throwable
+            }
+        if (result is DataResult.Content) {
+            ownOperations.recordRestartAccepted(serverId.value, machineId, token, result.data.requestId)
+        } else {
+            ownOperations.clearRestart(serverId.value, machineId, token)
         }
+        return result
     }
 
     /** Remote upgrade v2: record one upgrade request for [targetVersion]; the reconnect settles it. */
@@ -652,9 +678,14 @@ interface RaftComputersApi {
         val response =
             transport.controlComputer(serverId, machineId, COMPUTER_CONTROL_UPGRADE, buildComputerUpgradeBody(targetVersion))
         if (!response.isSuccessful) return response.toComputerControlError()
-        return response.mapComputersBody("computer_upgrade_contract_mismatch", ComputerUpgradeResponseDto.serializer()) { wire ->
-            wire.upgradeRequest?.toSnapshot()
+        val result =
+            response.mapComputersBody("computer_upgrade_contract_mismatch", ComputerUpgradeResponseDto.serializer()) { wire ->
+                wire.upgradeRequest?.toSnapshot()
+            }
+        if (result is DataResult.Content) {
+            ownOperations.recordUpgradeAccepted(serverId.value, machineId, result.data.id)
         }
+        return result
     }
 
     /**
@@ -1889,7 +1920,9 @@ private data class ComputerUpgradeRequestDto(
     val failureHint: ComputerUpgradeFailureHintDto? = null,
     // projectComputerUpgradeRequest `diskFull: row.outcome === "failed" ? upgradeDiskFullFromReason(row.reason) : null`
     // (slock #16536, packages/shared/src/computerUpgradePrefetch.ts ComputerUpgradeDiskFull).
-    val diskFull: ComputerUpgradeDiskFullDto? = null
+    val diskFull: ComputerUpgradeDiskFullDto? = null,
+    // Set on a request the server sent by itself, retrying a failed download request (slock#20321).
+    val autoRetryOfRequestId: String? = null
 ) {
     fun toSnapshot(): SettingsComputerUpgradeRequestSnapshot? {
         val requestId = id?.takeIf { it.isNotBlank() } ?: return null
@@ -1907,7 +1940,8 @@ private data class ComputerUpgradeRequestDto(
             drainingAgentIds = drainingAgentIds.orEmpty().map { it.trim() }.filter { it.isNotBlank() }.distinct(),
             drainDeadlineAt = drainDeadlineAt?.trim()?.takeIf { it.isNotBlank() },
             failureHint = failureHint?.toSnapshot(),
-            diskFull = diskFull?.toSnapshot()
+            diskFull = diskFull?.toSnapshot(),
+            autoRetryOfRequestId = autoRetryOfRequestId?.trim()?.takeIf { it.isNotBlank() }
         )
     }
 }

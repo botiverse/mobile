@@ -8,10 +8,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -1025,6 +1028,230 @@ class SharedComputersStoreTest {
                 "role=$unknownRole",
             )
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun applyMachineUpgradeRequestUpdatesInPlaceRejectsLateAndSurvivesPrePushInFlightLoad() = runTest {
+        val api = ControlledComputersApi()
+        val store = controlledStore(api, backgroundScope)
+
+        // 1. Initial load lands with machine-1.
+        api.enqueue(HomeNetworkResponse(code = 200, bodyText = machinesBody))
+        store.ensureComputerPickerForServer("server-1")
+
+        fun shownUpgrade() =
+            store.state.value.selectComputerServerSlice("server-1").machines
+                .firstOrNull { it.id == "machine-1" }?.upgradeRequest
+
+        // 2. Drain progress updates land in place before any /machines read.
+        for (left in 3 downTo 0) {
+            val agents = List(left) { "agent-$it" }
+            val changed =
+                store.applyMachineUpgradeRequest(
+                    serverId = "server-1",
+                    machineId = "machine-1",
+                    request =
+                        SettingsComputerUpgradeRequestSnapshot(
+                            id = "new",
+                            targetVersion = "1.84.2",
+                            requestedAt = "2026-12-30T11:00:00.000Z",
+                            state = "pending",
+                            phase = "draining",
+                            drainingAgentIds = agents,
+                        ),
+                )
+            assertTrue(changed)
+            assertEquals(agents, shownUpgrade()?.drainingAgentIds)
+        }
+
+        // 3. Earlier request (older requestedAt) is ignored.
+        assertFalse(
+            store.applyMachineUpgradeRequest(
+                serverId = "server-1",
+                machineId = "machine-1",
+                request =
+                    SettingsComputerUpgradeRequestSnapshot(
+                        id = "old",
+                        targetVersion = "1.84.2",
+                        requestedAt = "2026-12-30T10:00:00.000Z",
+                        state = "pending",
+                        phase = "draining",
+                        drainingAgentIds = listOf("agent-9"),
+                    ),
+            )
+        )
+        assertEquals("new", shownUpgrade()?.id)
+
+        // 4. An in-flight /machines read (e.g. triggered by clicking Upgrade) starts before the outcome lands.
+        val clickRead = api.enqueuePending()
+        val clickJob = launch { store.loadSettingsComputersForServer("server-1", force = true) }
+        runCurrent()
+        assertEquals(2, api.serverIds.size)
+
+        // Settled outcome lands via push while clickRead is still in flight.
+        val settled =
+            SettingsComputerUpgradeRequestSnapshot(
+                id = "new",
+                targetVersion = "1.84.2",
+                requestedAt = "2026-12-30T11:00:00.000Z",
+                state = "failed",
+                reason = "download_failed",
+            )
+        assertTrue(store.applyMachineUpgradeRequest("server-1", "machine-1", settled))
+        assertEquals("failed", shownUpgrade()?.state)
+
+        // Late pending progress for the same already-settled request is rejected.
+        assertFalse(
+            store.applyMachineUpgradeRequest(
+                serverId = "server-1",
+                machineId = "machine-1",
+                request = settled.copy(state = "pending", phase = "installing"),
+            )
+        )
+        assertEquals("failed", shownUpgrade()?.state)
+
+        // Even if the older clickRead finishes with stale pending before a follow-up reload starts,
+        // the pushed settled outcome is preserved (never regresses back to pending).
+        clickRead.complete(
+            HomeNetworkResponse(
+                code = 200,
+                bodyText =
+                    """{"machines":[{"id":"machine-1","name":"Maria Laptop","status":"online","runtimes":["codex"],"upgradeRequest":{"id":"new","targetVersion":"1.84.2","requestedAt":"2026-12-30T11:00:00.000Z","state":"pending"}}]}""",
+            )
+        )
+        clickJob.join()
+        assertEquals("failed", shownUpgrade()?.state)
+
+        // A subsequent superseding reload after the outcome starts a fresh read and publishes the settled row.
+        val clickRead2 = api.enqueuePending()
+        val job2 = launch { store.loadSettingsComputersForServer("server-1", force = true) }
+        runCurrent()
+        val freshRead = api.enqueuePending()
+        val reloadJob = launch { store.reloadMachinesForSync("server-1") }
+        runCurrent()
+        assertEquals(4, api.serverIds.size)
+        clickRead2.complete(
+            HomeNetworkResponse(
+                code = 200,
+                bodyText =
+                    """{"machines":[{"id":"machine-1","name":"Maria Laptop","status":"online","runtimes":["codex"],"upgradeRequest":{"id":"new","targetVersion":"1.84.2","requestedAt":"2026-12-30T11:00:00.000Z","state":"pending"}}]}""",
+            )
+        )
+        freshRead.complete(
+            HomeNetworkResponse(
+                code = 200,
+                bodyText =
+                    """{"machines":[{"id":"machine-1","name":"Maria Laptop","status":"online","runtimes":["codex"],"upgradeRequest":{"id":"new","targetVersion":"1.84.2","requestedAt":"2026-12-30T11:00:00.000Z","state":"failed","reason":"download_failed"}}]}""",
+            )
+        )
+        job2.join()
+        reloadJob.join()
+        assertEquals("failed", shownUpgrade()?.state)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun staleSyncMachineRowNeverRegressesPushedUpgradeOutcomeOrSupersedesInFlightReload() = runTest {
+        val api = ControlledComputersApi()
+        val store = controlledStore(api, backgroundScope)
+
+        api.enqueue(HomeNetworkResponse(code = 200, bodyText = machinesBody))
+        store.ensureComputerPickerForServer("server-1")
+
+        val settled =
+            SettingsComputerUpgradeRequestSnapshot(
+                id = "req-1",
+                targetVersion = "1.84.2",
+                requestedAt = "2026-12-30T11:00:00.000Z",
+                state = "failed",
+                reason = "download_failed",
+            )
+        assertTrue(store.applyMachineUpgradeRequest("server-1", "machine-1", settled))
+
+        // Start an immediate post-outcome /machines reload in flight.
+        val freshRead = api.enqueuePending()
+        val reloadJob = launch { store.reloadMachinesForSync("server-1") }
+        runCurrent()
+        assertEquals(2, api.serverIds.size)
+
+        // A stale /api/sync/changes row carrying the older pending state arrives while freshRead is in flight.
+        val currentMachine = store.state.value.selectComputerServerSlice("server-1").machines.single()
+        val staleSyncRow =
+            currentMachine.copy(
+                upgradeRequest = settled.copy(state = "pending", reason = null, phase = "installing"),
+            )
+        assertFalse(
+            store.applySyncedMachineRows("server-1", upserts = listOf(staleSyncRow), deletes = emptySet()),
+            "stale sync upsert must not regress pushed failed state or trigger a diff",
+        )
+        assertEquals("failed", store.state.value.selectComputerServerSlice("server-1").machines.single().upgradeRequest?.state)
+
+        // freshRead was NOT superseded by the stale sync row, so its authoritative response lands cleanly.
+        freshRead.complete(
+            HomeNetworkResponse(
+                code = 200,
+                bodyText =
+                    """{"machines":[{"id":"machine-1","name":"Maria Laptop","status":"online","runtimes":["codex"],"upgradeRequest":{"id":"req-1","targetVersion":"1.84.2","requestedAt":"2026-12-30T11:00:00.000Z","state":"failed","reason":"download_failed"},"remoteUpgradeSupported":false}]}""",
+            )
+        )
+        reloadJob.join()
+        val updated = store.state.value.selectComputerServerSlice("server-1").machines.single()
+        assertEquals("failed", updated.upgradeRequest?.state)
+        assertEquals(false, updated.remoteUpgradeSupported)
+
+        // Empty list clears push-generation tracking without leaving stale entries behind.
+        api.enqueue(HomeNetworkResponse(code = 200, bodyText = """{"machines":[]}"""))
+        store.reloadMachinesForSync("server-1")
+        assertTrue(store.state.value.selectComputerServerSlice("server-1").machines.isEmpty())
+    }
+
+    @Test
+    fun ownComputerOperationTrackerMatchesOwnRestartUpgradeAndAutoRetry() = runTest {
+        var now = 1_000L
+        val tracker = OwnComputerOperationTracker(nowMillis = { now }, restartStaleAfterMillis = 60_000L)
+
+        // Restart matched by requestId; another requestId does not consume it.
+        val tok = tracker.recordRestartStarted("server-1", "machine-1")
+        tracker.recordRestartAccepted("server-1", "machine-1", tok, "req-1")
+        assertFalse(tracker.consumeOwnRestart("server-1", "machine-1", "req-other"))
+        assertTrue(tracker.consumeOwnRestart("server-1", "machine-1", "req-1"))
+        assertFalse(tracker.consumeOwnRestart("server-1", "machine-1", "req-1"))
+
+        // Early restart:done arriving before POST response still matches and late recordRestartAccepted is ignored.
+        val earlyTok = tracker.recordRestartStarted("server-1", "machine-1")
+        assertTrue(tracker.consumeOwnRestart("server-1", "machine-1", "req-early"))
+        tracker.recordRestartAccepted("server-1", "machine-1", earlyTok, "req-early")
+        assertFalse(tracker.consumeOwnRestart("server-1", "machine-1", "req-early"))
+
+        // Upgrade matches own settled request and server auto-retry, never pending progress.
+        tracker.recordUpgradeAccepted("server-1", "machine-2", "upg-1")
+        val pending =
+            SettingsComputerUpgradeRequestSnapshot(
+                id = "upg-1",
+                targetVersion = "1.84.2",
+                requestedAt = "2026-12-30T11:00:00.000Z",
+                state = "pending",
+            )
+        assertFalse(tracker.isOwnUpgradeSettled("server-1", "machine-2", pending))
+        assertTrue(tracker.isOwnUpgradeSettled("server-1", "machine-2", pending.copy(state = "failed")))
+        assertTrue(
+            tracker.isOwnUpgradeSettled(
+                "server-1",
+                "machine-2",
+                pending.copy(id = "upg-retry", state = "done", autoRetryOfRequestId = "upg-1"),
+            )
+        )
+        assertFalse(
+            tracker.isOwnUpgradeSettled(
+                "server-1",
+                "machine-2",
+                pending.copy(id = "upg-other", state = "done", autoRetryOfRequestId = "upg-someone-else"),
+            )
+        )
+
+        tracker.clearServer("server-1")
+        assertFalse(tracker.isOwnUpgradeSettled("server-1", "machine-2", pending.copy(state = "done")))
     }
 
     private fun store(api: RecordingComputersApi): SharedComputersStore =

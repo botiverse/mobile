@@ -13,7 +13,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 
 /**
@@ -1045,13 +1047,85 @@ class ComputersLiveRefreshCoordinatorTest {
             assertEquals(2, refreshLog.size)
             assertEquals(6_000L to "realtime_computer:upgrade:done", refreshLog.last())
 
-            // 4. Urgent machine:upgrade-request immediately after also runs promptly in 1.5s.
+            // 4. Broadcast machine:upgrade-request immediately after respects the 15s cooldown (#triage:#888).
             advanceTimeBy(500L)
             coordinator.onMachinesRealtimeEvent("server-1", "machine:upgrade-request")
             advanceTimeBy(1_500L)
             runCurrent()
+            assertEquals(2, refreshLog.size, "broadcast machine:upgrade-request waits out the 15s cooldown")
+            advanceTimeBy(13_000L)
+            runCurrent()
             assertEquals(3, refreshLog.size)
-            assertEquals(8_000L to "realtime_machine:upgrade-request", refreshLog.last())
+            assertEquals(21_000L to "realtime_machine:upgrade-request", refreshLog.last())
+        }
+
+    @Test
+    fun broadcastMachineUpgradeAndRestartDoneThrottleWhileOwnOperationRefreshesImmediately() =
+        runTest {
+            val api = ScriptedMachinesApi()
+            val computersStore =
+                SharedComputersStore(
+                    computersApiClient = RaftComputersApiClient(api),
+                    scope = backgroundScope,
+                )
+            computersStore.ensureComputerPickerForServer("server-1")
+
+            data class RefreshCall(val atMs: Long, val reason: String, val coalesceWindow: Duration)
+            val refreshCalls = mutableListOf<RefreshCall>()
+            val coordinator =
+                ComputersLiveRefreshCoordinator(
+                    scope = backgroundScope,
+                    loadedOrObservedServerIds = { computersStore.loadedOrObservedServerIds() },
+                    hasLoadedOrObservedServer = computersStore::hasLoadedOrObservedServer,
+                    hasActiveObservers = computersStore::hasActiveObservers,
+                    refreshMachines = { _, reason, coalesceWindow, _ ->
+                        refreshCalls += RefreshCall(testScheduler.currentTime, reason, coalesceWindow)
+                        true
+                    },
+                    windowMillis = 1_500L,
+                    minRefreshIntervalMillis = 15_000L,
+                    coalesceFreshWithin = 25.seconds,
+                    realtimeJitterMillis = { 2_500L },
+                    timeSource = testScheduler.timeSource,
+                )
+
+            // 1. Burst of 10 broadcast machine:upgrade-request drain updates collapses into 1 throttled refresh.
+            repeat(10) {
+                coordinator.onMachinesRealtimeEvent("server-1", "machine:upgrade-request")
+                advanceTimeBy(200L)
+                runCurrent()
+            }
+            assertEquals(0, refreshCalls.size, "burst waits for 1.5s debounce + 2.5s jitter = 4.0s")
+            advanceTimeBy(2_000L)
+            runCurrent()
+            assertEquals(1, refreshCalls.size)
+            assertEquals(RefreshCall(4_000L, "realtime_machine:upgrade-request", 25.seconds), refreshCalls.single())
+
+            // 2. Broadcast computer:restart:done right after waits out the 15s cooldown.
+            advanceTimeBy(500L)
+            coordinator.onMachinesRealtimeEvent("server-1", "computer:restart:done", immediate = false)
+            advanceTimeBy(4_000L)
+            runCurrent()
+            assertEquals(1, refreshCalls.size, "non-own restart:done waits out cooldown")
+
+            // 3. Initiating client's own upgrade outcome cancels the waiting throttled job and fires at once
+            //    with Duration.ZERO so it cannot fresh-coalesce against the click's earlier read.
+            coordinator.onMachinesRealtimeEvent("server-1", "machine:upgrade-request", immediate = true)
+            runCurrent()
+            assertEquals(2, refreshCalls.size)
+            assertEquals(RefreshCall(8_500L, "realtime_machine:upgrade-request", Duration.ZERO), refreshCalls.last())
+
+            // 4. Initiating client's own restart:done immediately after also bypasses cooldown with Duration.ZERO.
+            advanceTimeBy(500L)
+            coordinator.onMachinesRealtimeEvent("server-1", "computer:restart:done", immediate = true)
+            runCurrent()
+            assertEquals(3, refreshCalls.size)
+            assertEquals(RefreshCall(9_000L, "realtime_computer:restart:done", Duration.ZERO), refreshCalls.last())
+
+            // Cancelled waiting throttled job must not double-fire later.
+            advanceTimeBy(20_000L)
+            runCurrent()
+            assertEquals(3, refreshCalls.size)
         }
 
     @Test

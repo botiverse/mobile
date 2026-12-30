@@ -3156,8 +3156,36 @@ internal class RaftSharedStoreProvider private constructor(
         machineStatusAgentRefresher.onAgentListBroadcast(serverId, reason = "realtime_$normalizedReason")
     }
 
+    private val ownComputerOperations: OwnComputerOperationTracker = ProcessOwnComputerOperations.tracker
+
     internal fun onMachinesRealtimeEvent(serverId: String, reason: String) {
         computersLiveRefreshCoordinator.onMachinesRealtimeEvent(serverId, reason)
+    }
+
+    internal suspend fun onMachinesRealtimeEvent(serverId: String, event: build.raft.app.model.RealtimeRefreshRequired) {
+        if (event.reason == build.raft.app.data.realtime.RealtimeSocketEvents.MachineUpgradeRequest) {
+            val machineId = event.subjectId?.trim()?.takeIf { it.isNotEmpty() }
+            val upgradeRequest = event.machineUpgradeRequest
+            if (machineId != null && upgradeRequest != null) {
+                syncComputersStores(serverId).forEach { store ->
+                    store.applyMachineUpgradeRequest(serverId, machineId, upgradeRequest)
+                }
+                val askedHere = ownComputerOperations.isOwnUpgradeSettled(serverId, machineId, upgradeRequest)
+                computersLiveRefreshCoordinator.onMachinesRealtimeEvent(serverId, event.reason, immediate = askedHere)
+                return
+            }
+        }
+        computersLiveRefreshCoordinator.onMachinesRealtimeEvent(serverId, event.reason)
+    }
+
+    internal fun onComputerRestartDoneRealtimeEvent(serverId: String, event: build.raft.app.model.ComputerRestartDone) {
+        val askedHere = ownComputerOperations.consumeOwnRestart(serverId, event.machineId, event.requestId)
+        if (!event.ok) return
+        computersLiveRefreshCoordinator.onMachinesRealtimeEvent(
+            serverId = serverId,
+            reason = build.raft.app.data.realtime.RealtimeSocketEvents.ComputerRestartDone,
+            immediate = askedHere,
+        )
     }
 
     internal fun onExternalForegroundRefreshStarted(
@@ -3247,6 +3275,7 @@ internal class RaftSharedStoreProvider private constructor(
                     machinesSyncRefreshCoalescer.invalidateAll()
                     machineStatusAgentRefresher.cancelAll()
                     computersLiveRefreshCoordinator.cancelAll()
+                    ownComputerOperations.clear()
                     syncTransientRetry.cancelAll(reason = if (context == null) "signed_out" else "binding_changed")
                     syncRetryAfter.cancelAll(reason = if (context == null) "signed_out" else "binding_changed")
                     syncRealtimePull.cancelAll(reason = if (context == null) "signed_out" else "binding_changed")
@@ -4238,6 +4267,7 @@ internal class RaftSharedStoreProvider private constructor(
                 machinesSyncRefreshCoalescer.invalidate(grant.serverId)
                 machineStatusAgentRefresher.cancel(grant.serverId)
                 computersLiveRefreshCoordinator.cancel(grant.serverId)
+                ownComputerOperations.clearServer(grant.serverId)
                 // Minimum supported build: that server's gate reading no longer counts.
                 RaftMinBuildGate.onServerLeft(ServerId(grant.serverId))
                 threadPayloadStore.dropServer(grant.serverId)
@@ -7696,7 +7726,10 @@ internal class RaftSharedStoreProvider private constructor(
                             provider.onMachineStatusRealtimeEvent(serverId)
                         }
                         owner.installMachinesRealtimeSink { serverId, event ->
-                            provider.onMachinesRealtimeEvent(serverId, event.reason)
+                            provider.onMachinesRealtimeEvent(serverId, event)
+                        }
+                        owner.installComputerRestartDoneSink { serverId, event ->
+                            provider.onComputerRestartDoneRealtimeEvent(serverId, event)
                         }
                         owner.installRemindersRealtimeSink { serverId, event ->
                             provider.agentRemindersChangedSignals.publish(serverId, event)

@@ -5,6 +5,7 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.SharedCreateAgentMachineOption
 import build.raft.app.isConversationAccessLost
 import build.raft.app.model.ServerId
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineStart
@@ -216,6 +217,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
     @RaftCoreInternalApi val state: StateFlow<SharedComputersState> = _state.asStateFlow()
     private val loads = mutableMapOf<String, InFlightLoad>()
     private val generations = mutableMapOf<String, Long>()
+    private val upgradeRequestPushGenerations = mutableMapOf<Pair<String, String>, Long>()
     private val lastPublishedSucceeded = mutableMapOf<String, Boolean>()
     private val serverRecency = mutableListOf<String>()
     private val observerLock = SynchronizedObject()
@@ -686,9 +688,35 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
             }
             val next =
                 when (result) {
-                    is DataResult.Content ->
+                    is DataResult.Content -> {
+                        val previousById =
+                            if (current.hasSnapshot) current.machines.associateBy { it.id } else emptyMap()
+                        val incomingIds = result.data.machines.mapTo(HashSet(result.data.machines.size)) { it.id }
+                        val mergedMachines =
+                            result.data.machines.map { machine ->
+                                val key = serverId to machine.id
+                                val pushGen = upgradeRequestPushGenerations[key]
+                                val previousRequest = previousById[machine.id]?.upgradeRequest
+                                if (
+                                    pushGen != null &&
+                                        pushGen > generation &&
+                                        previousRequest != null &&
+                                        (machine.upgradeRequest == null ||
+                                            isLateComputerUpgradeRequestPush(previousRequest, machine.upgradeRequest))
+                                ) {
+                                    machine.copy(upgradeRequest = previousRequest)
+                                } else {
+                                    if (pushGen != null && generation >= pushGen) {
+                                        upgradeRequestPushGenerations.remove(key)
+                                    }
+                                    machine
+                                }
+                            }
+                        upgradeRequestPushGenerations.entries.removeAll { (k, pushGen) ->
+                            k.first == serverId && (k.second !in incomingIds || generation >= pushGen)
+                        }
                         SharedComputersServerSlice(
-                            machines = result.data.machines,
+                            machines = mergedMachines,
                             machineCount = result.data.machineCount,
                             onlineCount = result.data.onlineCount,
                             latestDaemonVersion = result.data.latestDaemonVersion,
@@ -701,7 +729,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                                 if (current.hasSnapshot) {
                                     reconcileComputerOfflineObservedAtMs(
                                         previousMachines = current.machines,
-                                        nextMachines = result.data.machines,
+                                        nextMachines = mergedMachines,
                                         previousObserved = current.offlineObservedAtMs,
                                         nowMillis = defaultNowMillis(),
                                     )
@@ -709,13 +737,16 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                                     emptyMap()
                                 },
                         )
-                    is DataResult.Empty ->
+                    }
+                    is DataResult.Empty -> {
+                        upgradeRequestPushGenerations.keys.removeAll { it.first == serverId }
                         SharedComputersServerSlice(
                             status = SharedComputersLoadStatus.Loaded,
                             hasSnapshot = true,
                             canAddComputer = current.canAddComputer,
                             offlineObservedAtMs = emptyMap(),
                         )
+                    }
                     is DataResult.Error -> current.withComputersFailure(result.error)
                     is DataResult.NoPermission -> current.withComputersFailure(result.toComputersScreenError())
                 }
@@ -733,6 +764,40 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
             is ComputersDurableWrite.Write -> store.write(key, durableWrite.record, durableEpoch)
             ComputersDurableWrite.Evict -> store.evict(key)
             null -> Unit
+        }
+    }
+
+    /**
+     * Applies a pushed `machine:upgrade-request` row update in place (`#wg-mobile-sync:#642`,
+     * `#triage:#888`, web `slock#20321` `applyUpgradeRequest`) without waiting for a `/machines`
+     * HTTP round trip. Drops pushes for an earlier request (`requestedAt <= shown.requestedAt`) or
+     * late `pending` progress for a request that has already settled (`shown.state != "pending"`).
+     * Returns whether the loaded row changed.
+     */
+    @RaftCoreInternalApi suspend fun applyMachineUpgradeRequest(
+        serverId: String,
+        machineId: String,
+        request: SettingsComputerUpgradeRequestSnapshot,
+    ): Boolean {
+        val key = serverId.normalizedComputerServerId() ?: return false
+        val cleanMachineId = machineId.trim().takeIf { it.isNotBlank() } ?: return false
+        return mutex.withLock {
+            val current = _state.value.selectComputerServerSlice(key)
+            if (!current.hasSnapshot) return@withLock false
+            val row = current.machines.firstOrNull { it.id == cleanMachineId } ?: return@withLock false
+            if (isLateComputerUpgradeRequestPush(row.upgradeRequest, request)) return@withLock false
+            if (row.upgradeRequest == request) return@withLock false
+            val nextMachines =
+                current.machines.map { machine ->
+                    if (machine.id == cleanMachineId) machine.copy(upgradeRequest = request) else machine
+                }
+            upgradeRequestPushGenerations[key to cleanMachineId] = ++nextGeneration
+            setServerSliceLocked(key, current.copy(machines = nextMachines))
+            logger(
+                "shared_computers_upgrade_request_apply serverId=$key machineId=$cleanMachineId " +
+                    "requestId=${request.id} state=${request.state} phase=${request.phase ?: "none"}"
+            )
+            true
         }
     }
 
@@ -762,15 +827,29 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                     return@withLock null
                 }
                 val releaseNotes = current.machines.firstNotNullOfOrNull { it.latestComputerReleaseNotes }
+                deletes.forEach { deletedId ->
+                    upgradeRequestPushGenerations.remove(key to deletedId)
+                }
                 val incoming =
                     upserts
                         .filter { it.id !in deletes }
                         .associateBy { it.id }
                         .mapValues { (_, machine) ->
                             val previous = current.machines.firstOrNull { it.id == machine.id }
+                            val pushKey = key to machine.id
+                            val previousUpgradeRequest = previous?.upgradeRequest
+                            val keepPushedUpgradeRequest =
+                                upgradeRequestPushGenerations[pushKey] != null &&
+                                    previousUpgradeRequest != null &&
+                                    (machine.upgradeRequest == null ||
+                                        isLateComputerUpgradeRequestPush(previousUpgradeRequest, machine.upgradeRequest))
+                            if (!keepPushedUpgradeRequest) {
+                                upgradeRequestPushGenerations.remove(pushKey)
+                            }
                             machine.copy(
                                 latestComputerVersion = current.latestComputerVersion,
                                 latestComputerReleaseNotes = releaseNotes,
+                                upgradeRequest = if (keepPushedUpgradeRequest) previousUpgradeRequest else machine.upgradeRequest,
                                 // A sync row never carries `attention` or `readiness` (the list computes them per viewer): keep the list's.
                                 loginSteps = machine.loginSteps ?: previous?.loginSteps,
                                 serverNeedsAttention = machine.serverNeedsAttention ?: previous?.serverNeedsAttention,
@@ -1000,6 +1079,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
         deniedServerRoles.remove(serverId)
         loads.remove(serverId)
         generations.remove(serverId)
+        upgradeRequestPushGenerations.keys.removeAll { it.first == serverId }
         lastPublishedSucceeded.remove(serverId)
         serverRecency.remove(serverId)
         if (serverId in _state.value.serverSlices) {
@@ -1025,6 +1105,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
         deniedServerRoles.clear()
         loads.clear()
         generations.clear()
+        upgradeRequestPushGenerations.clear()
         lastPublishedSucceeded.clear()
         serverRecency.clear()
         _state.value = SharedComputersState(owner = owner)
@@ -1035,6 +1116,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
         deniedServerRoles.clear()
         loads.clear()
         generations.clear()
+        upgradeRequestPushGenerations.clear()
         lastPublishedSucceeded.clear()
         serverRecency.clear()
         _state.value = SharedComputersState()
@@ -1057,6 +1139,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
             val victim = serverRecency.firstOrNull { it != serverId && it !in loads } ?: break
             serverRecency.remove(victim)
             generations.remove(victim)
+            upgradeRequestPushGenerations.keys.removeAll { it.first == victim }
             lastPublishedSucceeded.remove(victim)
             slices = slices - victim
         }
@@ -1073,6 +1156,26 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
         const val DefaultMaxServers = 16
         const val MaxCachedDetails = 32
     }
+}
+
+/**
+ * Whether an incoming [incoming] `machine:upgrade-request` is late compared to [shown] on the row
+ * (web `slock#20321` `applyUpgradeRequest`):
+ * - Same request id: late `pending` progress never replaces a settled outcome (`state != "pending"`).
+ * - Different request id: an earlier request (`incoming.requestedAt <= shown.requestedAt`) never
+ *   replaces a newer one.
+ */
+@RaftCoreInternalApi fun isLateComputerUpgradeRequestPush(
+    shown: SettingsComputerUpgradeRequestSnapshot?,
+    incoming: SettingsComputerUpgradeRequestSnapshot,
+): Boolean {
+    if (shown == null) return false
+    if (shown.id == incoming.id) {
+        return shown.state != "pending" && incoming.state == "pending"
+    }
+    val incomingAt = parseRaftTimestampEpochMillisOrNull(incoming.requestedAt, localOffsetMinutes = 0)
+    val shownAt = parseRaftTimestampEpochMillisOrNull(shown.requestedAt, localOffsetMinutes = 0)
+    return incomingAt != null && shownAt != null && incomingAt <= shownAt
 }
 
 /**

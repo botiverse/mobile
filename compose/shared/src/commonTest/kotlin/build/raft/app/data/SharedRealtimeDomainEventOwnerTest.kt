@@ -573,6 +573,62 @@ class SharedRealtimeDomainEventOwnerTest {
         assertEquals(listOf("server-1" to delta, "server-2" to delta), delivered)
     }
 
+    @Test
+    fun machinesRealtimeAndComputerRestartDoneDeliverOnceAcrossNormalAndRawPathsSkippingAppShellMirror() = runBlocking {
+        val authority =
+            RealtimeAuthorityRegistry(
+                authRevisionStore = KeyValueRealtimeAuthRevisionStore(InMemoryRaftKeyValueStore()),
+                processInstanceId = "machines-realtime-process",
+            )
+        authority.initialize()
+        authority.advanceAuth(
+            RealtimeAuthRevision(
+                generation = 1L,
+                session = RealtimeAuthoritySession("account-1", listOf("server-1", "server-2"), environmentId = "env-test"),
+            )
+        )
+        val lease = authority.register("process-realtime-host")
+        val grant1 = requireNotNull(authority.currentGrant(lease.id, "server-1"))
+        val grant2 = requireNotNull(authority.currentGrant(lease.id, "server-2"))
+        val deliveredMachines = mutableListOf<Pair<String, RealtimeRefreshRequired>>()
+        val deliveredRestarts = mutableListOf<Pair<String, build.raft.app.model.ComputerRestartDone>>()
+        val processOwner =
+            SharedRealtimeDomainEventOwner(runIfCurrentGrant = authority::runIfCurrentGrant).also { owner ->
+                owner.installMachinesRealtimeSink { serverId, event ->
+                    deliveredMachines += serverId to event
+                }
+                owner.installComputerRestartDoneSink { serverId, event ->
+                    deliveredRestarts += serverId to event
+                }
+            }
+        val upgradePush =
+            RealtimeRefreshRequired(
+                scope = RealtimeRefreshScope.Machines,
+                reason = build.raft.app.data.realtime.RealtimeSocketEvents.MachineUpgradeRequest,
+                subjectId = "machine-1",
+                machineUpgradeRequest =
+                    SettingsComputerUpgradeRequestSnapshot(
+                        id = "req-1",
+                        targetVersion = "1.84.2",
+                        requestedAt = "2026-12-30T11:00:00.000Z",
+                        state = "failed",
+                    ),
+            )
+        val restartDone = build.raft.app.model.ComputerRestartDone("machine-1", "op-1", ok = true)
+
+        // iOS/Desktop process ingress delivers once; AppShell normal-topic mirror (`process_realtime`) is skipped.
+        assertTrue(processOwner.acceptProcessMutation(grant1, upgradePush, source = "process_normal_realtime"))
+        assertTrue(processOwner.acceptProcessMutation(grant1, upgradePush, source = "process_realtime"))
+        assertTrue(processOwner.acceptProcessMutation(grant1, restartDone, source = "process_normal_realtime"))
+        assertTrue(processOwner.acceptProcessMutation(grant1, restartDone, source = "process_realtime"))
+        // Android raw-ingest path delivers once.
+        assertTrue(processOwner.acceptProcessMutation(grant2, upgradePush, source = "process_raw_ingest"))
+        assertTrue(processOwner.acceptProcessMutation(grant2, restartDone, source = "process_raw_ingest"))
+
+        assertEquals(listOf("server-1" to upgradePush, "server-2" to upgradePush), deliveredMachines)
+        assertEquals(listOf("server-1" to restartDone, "server-2" to restartDone), deliveredRestarts)
+    }
+
     private data class RealtimeEventRecord(
         val serverId: String,
         val event: Any

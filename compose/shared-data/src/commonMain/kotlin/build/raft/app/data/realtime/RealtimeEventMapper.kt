@@ -457,11 +457,15 @@ class RealtimeEventMapper(
             RealtimeSocketEvents.MachineUpdated,
             RealtimeSocketEvents.ComputerUpgradeProgress,
             RealtimeSocketEvents.ComputerUpgradeDone,
-            // machine:upgrade-request: the server settled or expired a web upgrade request; the
-            // machines list carries the result (payload `{machineId, upgradeRequest}`).
-            RealtimeSocketEvents.MachineUpgradeRequest,
             RealtimeSocketEvents.DaemonStatus ->
                 decodeSubjectRefresh(element, RealtimeRefreshScope.Machines, eventName)
+            // machine:upgrade-request (`slock#20321`): carries `{ machineId, upgradeRequest }`
+            // so the row updates in place immediately while the `/machines` re-read is throttled.
+            RealtimeSocketEvents.MachineUpgradeRequest ->
+                decodeSubjectRefresh(element, RealtimeRefreshScope.Machines, eventName).copy(
+                    machineUpgradeRequest =
+                        build.raft.app.data.parseComputerUpgradeRequestSnapshot(element["upgradeRequest"]),
+                )
             RealtimeSocketEvents.ComputerRestartDone ->
                 decodeOrNull(ComputerRestartDoneDto.serializer(), element)?.toDomain()
             // Add Computer's pairing (slock docs/contracts/computer-pairing.md): `{pairingRef, reason?}`.
