@@ -268,12 +268,17 @@ fun groupActivityListWithPins(
         }
         conversations += item
         when (item.kind) {
-            InboxItemKind.Channel, InboxItemKind.DirectMessage ->
-                channelOrDmById.putIfAbsent(item.channelId.value, item)
+            InboxItemKind.Channel, InboxItemKind.DirectMessage -> {
+                if (item.channelId.value !in channelOrDmById) {
+                    channelOrDmById[item.channelId.value] = item
+                }
+            }
             InboxItemKind.Thread ->
                 if (item.isFollowing != false) {
                     val threadId = (item.threadChannelId ?: item.channelId).value
-                    followedThreadById.putIfAbsent(threadId, item)
+                    if (threadId !in followedThreadById) {
+                        followedThreadById[threadId] = item
+                    }
                 }
             else -> Unit
         }
