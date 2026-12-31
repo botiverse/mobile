@@ -279,6 +279,7 @@ internal fun ThreadRouteDialogs(
     // A4: a spec card's confirm / form / seat-request / external-invite sheet follows the live card (its confirmation version, done elsewhere).
     val actionCardSpecDialogMessageId =
         actionCardSpecState.confirm?.messageId
+            ?: actionCardSpecState.formButtonConfirm?.messageId
             ?: actionCardSpecState.form?.messageId
             ?: actionCardSpecState.seatRequest?.messageId
             ?: actionCardSpecState.inviteExternal?.messageId
@@ -297,6 +298,14 @@ internal fun ThreadRouteDialogs(
             LocalThreadViewerServerId provides currentServerId,
         ) {
             ThreadActionCardSpecConfirmSheet(state = confirmState, onIntent = actionCardSpecStore::dispatch)
+        }
+    }
+    actionCardSpecState.formButtonConfirm?.let { formButtonConfirmState ->
+        CompositionLocalProvider(
+            LocalThreadActionCardNames provides actionCardNames,
+            LocalThreadViewerServerId provides currentServerId,
+        ) {
+            ThreadActionCardSpecFormButtonConfirmDialog(state = formButtonConfirmState, onIntent = actionCardSpecStore::dispatch)
         }
     }
     actionCardSpecState.seatRequest?.let { seatRequestState ->

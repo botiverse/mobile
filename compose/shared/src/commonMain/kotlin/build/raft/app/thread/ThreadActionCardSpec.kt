@@ -36,6 +36,7 @@ import build.raft.app.data.ActionCardSpecCard
 import build.raft.app.data.ActionCardSpecConfirm
 import build.raft.app.data.ActionCardSpecEmphasis
 import build.raft.app.data.ActionCardSpecForm
+import build.raft.app.data.ActionCardSpecFormButton
 import build.raft.app.data.ActionCardSpecIntent
 import build.raft.app.data.ActionCardSpecNavigateTarget
 import build.raft.app.data.ActionCardSpecMsg
@@ -550,6 +551,16 @@ internal sealed interface ThreadActionCardSpecError {
     data object QuestionNotSent : ThreadActionCardSpecError
 
     /**
+     * 422 `FORM_INVALID` on a schemaVersion 16 inline form button (no form fields on screen to
+     * attach issues under): rendered on the card or inside the button's confirm dialog.
+     */
+    data class FormInvalid(
+        val issues: List<ActionCardFormIssue>,
+        val serverMessage: String? = null,
+        val traceId: String? = null,
+    ) : ThreadActionCardSpecError
+
+    /**
      * `GET /api/actions/:messageId/external-invite-addresses` returned 404 (slock #16530):
      * the card was handled, declined or expired meanwhile, its flag is off, or the viewer lost access.
      */
@@ -560,6 +571,7 @@ internal fun ThreadActionCardSpecError?.traceIdOrNull(): String? =
     when (this) {
         is ThreadActionCardSpecError.Failed -> traceId
         is ThreadActionCardSpecError.FeedbackRateLimited -> traceId
+        is ThreadActionCardSpecError.FormInvalid -> traceId
         ThreadActionCardSpecError.FormRequired,
         ThreadActionCardSpecError.CardChanged,
         ThreadActionCardSpecError.QuestionNotSent,
@@ -585,6 +597,19 @@ internal data class ThreadActionCardSpecConfirmState(
     val confirm: ActionCardSpecConfirm,
     /** web: red only for a destructive execute. */
     val destructive: Boolean,
+    val submitting: Boolean = false,
+    val error: ThreadActionCardSpecError? = null,
+)
+
+/** The confirmation dialog opened by a schemaVersion 16 inline form button carrying `confirm`. */
+internal data class ThreadActionCardSpecFormButtonConfirmState(
+    val messageId: String,
+    val elementId: String,
+    val card: ThreadActionCard,
+    val formId: String,
+    val fieldName: String,
+    val button: ActionCardSpecFormButton,
+    val confirmLabel: ActionCardSpecMsg,
     val submitting: Boolean = false,
     val error: ThreadActionCardSpecError? = null,
 )
@@ -639,6 +664,7 @@ internal data class ThreadActionCardSpecState(
     val busy: Map<String, String> = emptyMap(),
     val errors: Map<String, ThreadActionCardSpecError> = emptyMap(),
     val confirm: ThreadActionCardSpecConfirmState? = null,
+    val formButtonConfirm: ThreadActionCardSpecFormButtonConfirmState? = null,
     val form: ThreadActionCardSpecFormState? = null,
     val seatRequest: ThreadActionCardSpecSeatRequestState? = null,
     val inviteExternal: ThreadActionCardSpecInviteExternalState? = null,
@@ -676,6 +702,7 @@ internal data class ThreadActionCardInlineIssues(
 /** The sheets [ThreadActionCardSpecState] has open: what the page draws over the thread. */
 internal data class ThreadActionCardSpecDialogs(
     val confirm: ThreadActionCardSpecConfirmState? = null,
+    val formButtonConfirm: ThreadActionCardSpecFormButtonConfirmState? = null,
     val form: ThreadActionCardSpecFormState? = null,
     val seatRequest: ThreadActionCardSpecSeatRequestState? = null,
     val inviteExternal: ThreadActionCardSpecInviteExternalState? = null,
@@ -722,6 +749,36 @@ internal sealed interface ThreadActionCardSpecIntent {
     data object ConfirmExecute : ThreadActionCardSpecIntent
 
     data object DismissConfirm : ThreadActionCardSpecIntent
+
+    /** Opens the confirmation dialog for a schemaVersion 16 inline form button carrying `confirm`. */
+    data class OpenFormButtonConfirm(
+        val messageId: String,
+        val elementId: String,
+        val card: ThreadActionCard,
+        val formId: String,
+        val fieldName: String,
+        val button: ActionCardSpecFormButton,
+        val confirmLabel: ActionCardSpecMsg,
+    ) : ThreadActionCardSpecIntent
+
+    /** Confirms and submits the open inline form button confirmation dialog. */
+    data object ConfirmFormButton : ThreadActionCardSpecIntent
+
+    /** Dismisses the open inline form button confirmation dialog when not submitting. */
+    data object DismissFormButtonConfirm : ThreadActionCardSpecIntent
+
+    /**
+     * Submits a schemaVersion 16 inline form button without `confirm` once its 1.5 s Undo wait ends:
+     * posts `{ id: formId, values: { [fieldName]: buttonValue } }` identically to the form sheet.
+     */
+    data class SubmitFormButton(
+        val messageId: String,
+        val card: ThreadActionCard,
+        val formId: String,
+        val elementId: String,
+        val fieldName: String,
+        val buttonValue: String,
+    ) : ThreadActionCardSpecIntent
 
     data class FormValuesChanged(val values: Map<String, ActionCardFormValue>) : ThreadActionCardSpecIntent
 
@@ -923,6 +980,11 @@ internal class ThreadActionCardSpecStore(
             is ThreadActionCardSpecIntent.CardUpdated -> cardUpdated(intent.messageId, intent.card)
             ThreadActionCardSpecIntent.ConfirmExecute -> confirmExecute()
             ThreadActionCardSpecIntent.DismissConfirm -> update { if (it.confirm?.submitting == true) it else it.copy(confirm = null) }
+            is ThreadActionCardSpecIntent.OpenFormButtonConfirm -> openFormButtonConfirm(intent)
+            ThreadActionCardSpecIntent.ConfirmFormButton -> confirmFormButton()
+            ThreadActionCardSpecIntent.DismissFormButtonConfirm ->
+                update { if (it.formButtonConfirm?.submitting == true) it else it.copy(formButtonConfirm = null) }
+            is ThreadActionCardSpecIntent.SubmitFormButton -> submitFormButton(intent)
             is ThreadActionCardSpecIntent.FormValuesChanged ->
                 update { current -> current.form?.takeIf { !it.submitting }?.let { current.copy(form = it.copy(values = intent.values)) } ?: current }
             is ThreadActionCardSpecIntent.SubmitForm -> submitForm(intent.values)
@@ -978,7 +1040,7 @@ internal class ThreadActionCardSpecStore(
         }
         val current = _state.value
         if (threadActionCardSpecPress(card, intent.spec, intent.elementId) != ThreadActionCardSpecPress.Store) return
-        if (intent.messageId in current.busy || current.confirm != null || current.form != null || current.seatRequest != null || current.inviteExternal != null) return
+        if (intent.messageId in current.busy || current.confirm != null || current.formButtonConfirm != null || current.form != null || current.seatRequest != null || current.inviteExternal != null) return
         val button = intent.spec.button(intent.elementId) ?: return
         when (val action = button.action) {
             is ActionCardSpecAction.Execute -> {
@@ -1541,7 +1603,7 @@ internal class ThreadActionCardSpecStore(
 
     private fun startInviteExternal(messageId: String, elementId: String, rawCard: ThreadActionCard) {
         val current = _state.value
-        if (messageId in current.busy || current.confirm != null || current.form != null || current.seatRequest != null || current.inviteExternal != null) return
+        if (messageId in current.busy || current.confirm != null || current.formButtonConfirm != null || current.form != null || current.seatRequest != null || current.inviteExternal != null) return
         val card = rawCard.expiredAsOf(nowMillis())
         if (!card.isInviteExternalAction() || card.actionCardSpecStatus() != RaftActionCardStatus.Prepared) {
             if (card.hasEnded && !rawCard.hasEnded) applyCard(messageId, card)
@@ -1863,6 +1925,129 @@ internal class ThreadActionCardSpecStore(
         }
     }
 
+    private fun openFormButtonConfirm(intent: ThreadActionCardSpecIntent.OpenFormButtonConfirm) {
+        val current = _state.value
+        val messageId = intent.messageId
+        if (messageId in current.busy || current.confirm != null || current.formButtonConfirm != null || current.form != null || current.seatRequest != null || current.inviteExternal != null) return
+        val card = intent.card.expiredAsOf(nowMillis())
+        if (card.actionCardSpecStatus() != RaftActionCardStatus.Prepared) {
+            if (card.hasEnded && !intent.card.hasEnded) applyCard(messageId, card)
+            return
+        }
+        dialogToken++
+        _state.updateValue(
+            current.copy(
+                errors = current.errors - messageId,
+                formButtonConfirm =
+                    ThreadActionCardSpecFormButtonConfirmState(
+                        messageId = messageId,
+                        elementId = intent.elementId,
+                        card = intent.card,
+                        formId = intent.formId,
+                        fieldName = intent.fieldName,
+                        button = intent.button,
+                        confirmLabel = intent.confirmLabel,
+                    ),
+            )
+        )
+    }
+
+    private fun confirmFormButton() {
+        val confirm = _state.value.formButtonConfirm ?: return
+        if (confirm.submitting || confirm.card.isExecuted || confirm.card.isFrozen) return
+        if (confirm.card.expiredAsOf(nowMillis()).hasEnded) {
+            applyCard(confirm.messageId, confirm.card.expiredAsOf(nowMillis()))
+            update { it.copy(formButtonConfirm = null) }
+            return
+        }
+        val token = ++dialogToken
+        update { it.copy(formButtonConfirm = confirm.copy(submitting = true, error = null)) }
+        scope.launch {
+            val values = mapOf<String, ActionCardFormValue>(confirm.fieldName to ActionCardFormValue.Text(confirm.button.value))
+            val result = executeSteppingUp(confirm.messageId, confirm.card, ExecuteActionFormBody(id = confirm.formId, values = values))
+            val open = _state.value.formButtonConfirm?.takeIf { token == dialogToken && it.messageId == confirm.messageId }
+            if (result == null) {
+                if (open != null) update { it.copy(formButtonConfirm = open.copy(submitting = false)) }
+                return@launch
+            }
+            val invalid = (result as? DataResult.Content)?.data as? ActionCardExecuteOutcome.FormInvalid
+            if (invalid != null) {
+                val err =
+                    if (invalid.issues.isNotEmpty()) {
+                        ThreadActionCardSpecError.FormInvalid(invalid.issues, invalid.serverMessage, invalid.traceId)
+                    } else {
+                        ThreadActionCardSpecError.Failed(invalid.serverMessage, invalid.traceId)
+                    }
+                if (open != null) update { it.copy(formButtonConfirm = open.copy(submitting = false, error = err)) }
+                haptics?.settled(actionCardSettledHaptic(result, err))
+                return@launch
+            }
+            noteApproved(result)
+            val settled = settle(confirm.messageId, confirm.card, result)
+            when (settled) {
+                null -> if (open != null) update { it.copy(formButtonConfirm = null) }
+                is ThreadActionCardSpecError.CardChanged ->
+                    update {
+                        it.copy(
+                            formButtonConfirm = if (open != null) null else it.formButtonConfirm,
+                            errors = it.errors + (confirm.messageId to settled),
+                        )
+                    }
+                else -> if (open != null) update { it.copy(formButtonConfirm = open.copy(submitting = false, error = settled)) }
+            }
+            haptics?.settled(actionCardSettledHaptic(result, settled))
+        }
+    }
+
+    private fun submitFormButton(intent: ThreadActionCardSpecIntent.SubmitFormButton) {
+        val messageId = intent.messageId
+        if (messageId in _state.value.busy) return
+        val card = intent.card.expiredAsOf(nowMillis())
+        if (card.isExecuted || card.hasEnded) {
+            if (card.hasEnded && !intent.card.hasEnded) applyCard(messageId, card)
+            return
+        }
+        if (card.isFrozen || card.needsReconfirmation) {
+            update { it.copy(errors = it.errors + (messageId to ThreadActionCardSpecError.CardChanged)) }
+            return
+        }
+        val busyKey = actionCardFormButtonBusyKey(intent.elementId, intent.buttonValue)
+        update { it.copy(busy = it.busy + (messageId to busyKey), errors = it.errors - messageId) }
+        scope.launch {
+            val values = mapOf<String, ActionCardFormValue>(intent.fieldName to ActionCardFormValue.Text(intent.buttonValue))
+            val result = executeSteppingUp(messageId, card, ExecuteActionFormBody(id = intent.formId, values = values))
+            if (result == null) {
+                update { it.copy(busy = it.busy - messageId) }
+                return@launch
+            }
+            val invalid = (result as? DataResult.Content)?.data as? ActionCardExecuteOutcome.FormInvalid
+            if (invalid != null) {
+                val err =
+                    if (invalid.issues.isNotEmpty()) {
+                        ThreadActionCardSpecError.FormInvalid(invalid.issues, invalid.serverMessage, invalid.traceId)
+                    } else {
+                        ThreadActionCardSpecError.Failed(invalid.serverMessage, invalid.traceId)
+                    }
+                update { it.copy(busy = it.busy - messageId, errors = it.errors + (messageId to err)) }
+                haptics?.settled(actionCardSettledHaptic(result, err))
+                return@launch
+            }
+            noteApproved(result)
+            val settled = settleCardOutcome(messageId, card, result, latchInlineUntilCardUpdated = true)
+            val error = settled.error
+            if (error != null) {
+                settledInlineAwaitingCard -= messageId
+                update { it.copy(busy = it.busy - messageId, errors = it.errors + (messageId to error)) }
+            } else if (settled.appliedTerminalCard && messageId in settledInlineAwaitingCard) {
+                // Keep `busy` latched until `CardUpdated` observes the terminal card state.
+            } else {
+                settledInlineAwaitingCard -= messageId
+                update { it.copy(busy = it.busy - messageId) }
+            }
+            haptics?.settled(actionCardSettledHaptic(result, error))
+        }
+    }
+
     private fun submitForm(values: Map<String, ActionCardFormValue>) {
         val form = _state.value.form ?: return
         if (form.submitting || form.card.isExecuted || form.card.isFrozen) return
@@ -1961,6 +2146,7 @@ internal class ThreadActionCardSpecStore(
         val current = _state.value
         val handledElsewhere = card.isExecuted || card.isFrozen
         val confirmOpen = current.confirm?.takeIf { it.messageId == messageId && it.card != card }
+        val formButtonConfirmOpen = current.formButtonConfirm?.takeIf { it.messageId == messageId && it.card != card }
         val formOpen = current.form?.takeIf { it.messageId == messageId && it.card != card }
         val seatRequestOpen = current.seatRequest?.takeIf { it.messageId == messageId && it.card != card }
         val inviteExternalOpen = current.inviteExternal?.takeIf { it.messageId == messageId && it.card != card }
@@ -1977,6 +2163,13 @@ internal class ThreadActionCardSpecStore(
                         handledElsewhere && !confirmOpen.submitting -> null.also { closed = true }
                         card.hasEnded && !confirmOpen.submitting -> null
                         else -> confirmOpen.copy(card = card)
+                    },
+                formButtonConfirm =
+                    when {
+                        formButtonConfirmOpen == null -> current.formButtonConfirm
+                        handledElsewhere && !formButtonConfirmOpen.submitting -> null.also { closed = true }
+                        card.hasEnded && !formButtonConfirmOpen.submitting -> null
+                        else -> formButtonConfirmOpen.copy(card = card)
                     },
                 form =
                     when {
