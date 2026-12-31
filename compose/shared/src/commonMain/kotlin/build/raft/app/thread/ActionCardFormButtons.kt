@@ -118,15 +118,17 @@ internal fun ActionCardSpecCard.inlineFormButtonsTargetFor(
 private fun rememberFormButtonUndoableSubmit(
     key: Any,
     canSubmit: Boolean,
+    canStillSubmit: () -> Boolean,
     onSend: (String) -> Unit,
 ): QuestionUndoableSubmit<String> {
     val scope = rememberCoroutineScope()
     val currentCanSubmit by rememberUpdatedState(canSubmit)
+    val currentCanStillSubmit by rememberUpdatedState(canStillSubmit)
     val currentSend by rememberUpdatedState(onSend)
     val undoable =
         remember(key) {
             QuestionUndoableSubmit<String>(scope) { value ->
-                if (currentCanSubmit) currentSend(value)
+                if (currentCanSubmit && currentCanStillSubmit()) currentSend(value)
             }
         }
     LaunchedEffect(undoable, canSubmit) {
@@ -153,6 +155,7 @@ internal fun ActionCardFormButtonsRow(
     messageId: String,
     target: ActionCardInlineFormButtonsTarget,
     canSubmit: Boolean,
+    canStillSubmit: () -> Boolean,
     busyButtonValue: String?,
     context: RaftCardTreeContext,
     onSubmit: (value: String) -> Unit,
@@ -163,6 +166,7 @@ internal fun ActionCardFormButtonsRow(
         rememberFormButtonUndoableSubmit(
             key = messageId to target.formId,
             canSubmit = canSubmit,
+            canStillSubmit = canStillSubmit,
             onSend = onSubmit,
         )
     val waiting = undoable.waiting
@@ -171,10 +175,11 @@ internal fun ActionCardFormButtonsRow(
     DisposableEffect(Unit) { onDispose { currentOnWaitingChange?.invoke(false) } }
 
     if (waiting) {
+        val undoMinHeight = RaftTheme.controls.rowHeight ?: ActionCardFormButtonUndoRowMinHeight
         Row(
             modifier =
                 Modifier
-                    .heightIn(min = ActionCardFormButtonUndoRowMinHeight)
+                    .heightIn(min = undoMinHeight)
                     .testTag(ACTION_CARD_FORM_BUTTONS_UNDO_ROW_TAG),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

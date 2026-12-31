@@ -451,4 +451,63 @@ class ActionCardFormButtonsUiTest {
             onNodeWithTag("action-card-button-decide", useUnmergedTree = true).assertExists().performClick()
             assertEquals("decide", tapped)
         }
+
+    @Test
+    fun sameFrameUnmountDuringUndoWhenReadOnlyOrReconfirmRequiredDoesNotFlushSubmit() =
+        runRobolectricComposeUiTest {
+            val preparedCard = cardWithInlineButtons(state = "prepared")
+            val reconfirmCard = cardWithInlineButtons(state = "reconfirm_required")
+            val preparedSpec = assertNotNull(preparedCard.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
+            val reconfirmSpec = assertNotNull(reconfirmCard.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
+            val intents = mutableListOf<ThreadActionCardSpecIntent>()
+            var commitEnabled by mutableStateOf(true)
+            var activeCard by mutableStateOf(preparedCard)
+            var activeSpec by mutableStateOf(preparedSpec)
+
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    CompositionLocalProvider(
+                        LocalThreadViewerServerId provides "srv-1",
+                        LocalThreadActionCardNames provides names,
+                        LocalThreadActionCardSpecHost provides
+                            ThreadActionCardSpecHost(
+                                viewerUserId = deciderId,
+                                onIntent = { intents += it },
+                            ),
+                    ) {
+                        ThreadActionCardSpecView(
+                            messageId = "m-unmount",
+                            card = activeCard,
+                            spec = activeSpec,
+                            commitEnabled = commitEnabled,
+                            typedPending = false,
+                            executedTimeLabel = null,
+                            onAction = {},
+                        )
+                    }
+                }
+            }
+
+            // Enter 1.5s Undo, then flip commitEnabled -> false in the same frame: unmounts row without flushing.
+            onNodeWithTag(actionCardFormButtonTag("decline"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag(ACTION_CARD_FORM_BUTTONS_UNDO_ROW_TAG, useUnmergedTree = true).assertExists()
+            commitEnabled = false
+            waitForIdle()
+            onAllNodesWithTag(ACTION_CARD_FORM_BUTTONS_UNDO_ROW_TAG, useUnmergedTree = true).assertCountEquals(0)
+            assertTrue(intents.none { it is ThreadActionCardSpecIntent.SubmitFormButton })
+
+            // Re-enable, enter Undo again, then transition card to reconfirm_required: unmounts row without flushing.
+            commitEnabled = true
+            waitForIdle()
+            onNodeWithTag(actionCardFormButtonTag("confirm"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag(ACTION_CARD_FORM_BUTTONS_UNDO_ROW_TAG, useUnmergedTree = true).assertExists()
+            activeCard = reconfirmCard
+            activeSpec = reconfirmSpec
+            waitForIdle()
+            onAllNodesWithTag(ACTION_CARD_FORM_BUTTONS_UNDO_ROW_TAG, useUnmergedTree = true).assertCountEquals(0)
+            onNodeWithTag("action-card-button-decide", useUnmergedTree = true).assertExists()
+            assertTrue(intents.none { it is ThreadActionCardSpecIntent.SubmitFormButton })
+        }
 }

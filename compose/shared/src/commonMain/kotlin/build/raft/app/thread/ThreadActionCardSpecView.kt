@@ -716,6 +716,9 @@ internal fun ThreadActionCardSpecView(
     val closeWaiting = canClose && closeUndoable.waiting
     val closingInFlight = slice.busy == ACTION_CARD_CLOSE_ELEMENT_ID || (headerCloseId != null && slice.busy == headerCloseId)
     val canAnswer = mayAnswer && !closeWaiting && !closingInFlight
+    // Captured in parent scope so same-frame unmount of ActionCardFormButtonsRow (when commitEnabled,
+    // canOperate, or reconfirm_required flips) observes false during onDispose and skips stale flush.
+    val currentCanSubmitFormButtons by rememberUpdatedState(canAnswer && slice.busyElement(typedPending) == null)
     val closeControl: (@Composable () -> Unit)? =
         if (canClose || showsPlainClose) {
             {
@@ -886,6 +889,7 @@ internal fun ThreadActionCardSpecView(
                     messageId = messageId,
                     target = target,
                     canSubmit = buttonState == build.raft.app.RaftCardButtonState.Enabled,
+                    canStillSubmit = { currentCanSubmitFormButtons },
                     busyButtonValue = busyButtonValue,
                     context = formButtonContext,
                     onSubmit = { value ->
