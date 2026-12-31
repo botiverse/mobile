@@ -503,10 +503,11 @@ internal class ThreadAppLinkCardPress(
     /**
      * Confirming a form on a link card's button (RFC 076 §18 `checkLinkCardForm` + `keepOpen`):
      * re-reads the link card, closes with `notCarriedOut` when the button itself is no longer
-     * available (`fresh == null || matchedButton == null || freshHandle == null`), closes with
-     * `sealStale` when the button is still present but revisions / action / seal target changed,
-     * silently re-prepares if the handle or confirmation ran out (keeping inputs if the App's
-     * description changed or on transient network/429/5xx failure), then seals once and executes.
+     * pressable (`fresh == null || matchedButton == null || freshHandle == null`, including when
+     * missing handle/seal material prevents the card from drawing it), closes with `sealStale`
+     * when the button is still pressable but revisions / action / confirmation style / seal target
+     * changed, silently re-prepares if the handle or confirmation ran out (keeping inputs if the
+     * App's description changed or on transient network/429/5xx failure), then seals once and executes.
      */
     private suspend fun confirmLinkCardForm(
         host: ThreadAppLinkCardActionHost,
@@ -545,7 +546,7 @@ internal class ThreadAppLinkCardPress(
                 return
             }
             val fresh = host.held?.invoke(card.url)
-            val matchedButton = fresh?.sameExecuteButton(opened.action)
+            val matchedButton = fresh?.pressableButton(pending.actionId)
             val freshHandle = fresh?.handles?.get(pending.actionId)
             val freshSealTo = fresh?.sealsTo?.get(pending.actionId)
             val sealMatches = sameOptionalSealTarget(freshSealTo, pending.sealTo)
@@ -848,8 +849,7 @@ internal class ThreadAppLinkCardPress(
     fun button(button: RaftLinkCardV2Element.Button, action: RaftLinkCardButtonAction.Execute): RaftPreviewCardButton? {
         if (actions == null) return null
         val handle = card.handles[action.actionId]
-        val sealMissing = action.hasSecretInput && (!action.confirm || card.sealsTo[action.actionId] == null)
-        if ((handle == null || sealMissing) && button.disabledReason == null) return null
+        if (!card.runnableExecute(action) && button.disabledReason == null) return null
         val id = action.actionId
         val counting = undoing == id
         return RaftPreviewCardButton(
@@ -1334,13 +1334,24 @@ internal class ThreadAppLinkCardPress(
     }
 }
 
-private fun AppLinkResult.Card.sameExecuteButton(action: RaftLinkCardButtonAction.Execute): RaftLinkCardV2Element.Button? {
+/**
+ * Raft signed a handle for [action] and, for a form with a SecretInput, answered what its values
+ * are sealed to (RFC 076 §18, web `runnable` in `linkCardPress.ts`). Without these it isn't drawn.
+ */
+private fun AppLinkResult.Card.runnableExecute(action: RaftLinkCardButtonAction.Execute): Boolean =
+    handles[action.actionId] != null && (!action.hasSecretInput || (action.confirm && sealsTo[action.actionId] != null))
+
+/**
+ * The execute button [actionId] as the card draws it now, whatever else about it changed; null
+ * when nobody can press it (web `pressableButton` in `linkCardPress.ts`, slock #20390).
+ */
+private fun AppLinkResult.Card.pressableButton(actionId: String): RaftLinkCardV2Element.Button? {
     val elements = (block?.card ?: cardV2)?.elements ?: return null
     return elements.values.firstOrNull { element ->
         val button = element as? RaftLinkCardV2Element.Button ?: return@firstOrNull false
         if (button.disabledReason != null) return@firstOrNull false
         val candidate = button.action as? RaftLinkCardButtonAction.Execute ?: return@firstOrNull false
-        candidate.actionId == action.actionId && candidate.confirm == action.confirm
+        candidate.actionId == actionId && runnableExecute(candidate)
     } as? RaftLinkCardV2Element.Button
 }
 
