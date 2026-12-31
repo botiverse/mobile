@@ -1,6 +1,7 @@
 package build.raft.app.network.sync
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import build.raft.app.canonical.message.CanonicalAttachmentWire
 import build.raft.app.canonical.message.CanonicalMessageRow
 import build.raft.app.data.RaftSqlDatabase
 import build.raft.app.data.WORKER_ENDED_RECORD_SUBTYPE
@@ -37,6 +38,59 @@ class CanonicalMessageV2SystemSubtypeTest {
         fact = fact,
         context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel("server-a", "channel-a")),
     )
+
+    @Test
+    fun legacyPersistedStickerKeysInV2AndV1DecodeCleanlyWhileUnknownKeysStillReject() {
+        val plain = CanonicalAttachmentV2("a", "wave.webp", "image/webp", 76012L)
+        val baseV2Bytes = encodeCanonicalMessageV2(envelope(fact(1).copy(attachments = listOf(plain))), "server-a")
+        val legacyV2Bytes = baseV2Bytes.replace(
+            """"thumbnailUrl":null}""",
+            """"thumbnailUrl":null,"presentation":"sticker","sticker":{"packId":"raft.otters","version":1,"stickerId":"wave"}}""",
+        )
+        assertTrue("\"presentation\"" in legacyV2Bytes && "\"sticker\"" in legacyV2Bytes)
+
+        val accepted = assertIs<CanonicalMessageV2DecodeResult.Accepted>(decodeCanonicalMessageV2(legacyV2Bytes, "server-a"))
+        assertEquals(listOf(plain), accepted.envelope.fact.attachments)
+        val reencodedV2 = encodeCanonicalMessageV2(accepted.envelope, "server-a")
+        assertFalse("\"presentation\"" in reencodedV2)
+        assertFalse("\"sticker\"" in reencodedV2)
+
+        val unknownKeyV2Bytes = baseV2Bytes.replace(
+            """"thumbnailUrl":null}""",
+            """"thumbnailUrl":null,"unexpectedKey":true}""",
+        )
+        val rejected = assertIs<CanonicalMessageV2DecodeResult.Rejected>(decodeCanonicalMessageV2(unknownKeyV2Bytes, "server-a"))
+        assertEquals(CANONICAL_MESSAGE_V2_EXACT_KEYS, rejected.diagnostic)
+
+        val v1Row = CanonicalMessageRow(
+            id = "message-1",
+            channelId = "channel-a",
+            seq = 1L,
+            senderType = "user",
+            senderId = "u1",
+            content = "",
+            messageType = "text",
+            createdAt = "2026-11-26T08:00:00.000Z",
+            senderName = "Alice",
+            attachments = listOf(CanonicalAttachmentWire("a", "wave.webp", "image/webp", 76012L)),
+        )
+        val baseV1Bytes = encodeCanonicalFact(v1Row)
+        val legacyV1Bytes = baseV1Bytes.replace(
+            """"thumbnailUrl":null}""",
+            """"thumbnailUrl":null,"presentation":"sticker","sticker":{"packId":"raft.otters","version":1,"stickerId":"wave"}}""",
+        )
+        val decodedV1 = assertNotNull(decodeCanonicalFact(legacyV1Bytes))
+        assertEquals(v1Row.attachments, decodedV1.attachments)
+        val reencodedV1 = encodeCanonicalFact(decodedV1)
+        assertFalse("\"presentation\"" in reencodedV1)
+        assertFalse("\"sticker\"" in reencodedV1)
+
+        val unknownKeyV1Bytes = baseV1Bytes.replace(
+            """"thumbnailUrl":null}""",
+            """"thumbnailUrl":null,"unexpectedKey":true}""",
+        )
+        assertNull(decodeCanonicalFact(unknownKeyV1Bytes))
+    }
 
     @Test
     fun systemSubtypeRoundTripsAndNullOmitsKey() {

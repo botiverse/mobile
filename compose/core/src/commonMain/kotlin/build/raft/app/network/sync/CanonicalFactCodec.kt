@@ -16,7 +16,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 /**
  * Versioned codec for the T-wrapper canonical fact BLOB (`messageEntity.canonicalFactJson`, form A).
@@ -314,15 +316,51 @@ fun CanonicalMessagePersistedV1.toCanonicalRow(): CanonicalMessageRow = Canonica
 fun encodeCanonicalFact(row: CanonicalMessageRow): String =
     canonicalFactCodecJson.encodeToString(row.toPersistedV1())
 
+private val RETIRED_V1_ATTACHMENT_STICKER_KEYS = setOf("presentation", "sticker")
+
+private fun stripRetiredV1AttachmentStickerKeys(text: String): String {
+    if ("\"presentation\"" !in text && "\"sticker\"" !in text) return text
+    val root = canonicalFactCodecJson.parseToJsonElement(text) as? JsonObject ?: return text
+    val attachments = root["attachments"] as? JsonArray ?: return text
+    val hasLegacyStickerKey = attachments.any { element ->
+        val obj = element as? JsonObject ?: return@any false
+        RETIRED_V1_ATTACHMENT_STICKER_KEYS.any { it in obj }
+    }
+    if (!hasLegacyStickerKey) return text
+    val strippedAttachments = JsonArray(
+        attachments.map { element ->
+            val obj = element as? JsonObject ?: return@map element
+            if (RETIRED_V1_ATTACHMENT_STICKER_KEYS.none { it in obj }) {
+                obj
+            } else {
+                JsonObject(obj.filterKeys { it !in RETIRED_V1_ATTACHMENT_STICKER_KEYS })
+            }
+        }
+    )
+    return JsonObject(
+        buildMap(root.size) {
+            for ((k, v) in root) {
+                put(k, if (k == "attachments") strippedAttachments else v)
+            }
+        }
+    ).toString()
+}
+
 /**
  * Decode a stored BLOB back to the canonical row. FAIL-CLOSED: a malformed/unknown-version payload returns
  * null (the restore path treats that as a per-row fail-closed input to the poison gate, never a silent
  * drop). Restore reads ONLY this payload — never the projected columns (projection-tamper immune).
+ *
+ * Narrowly strips retired attachment `presentation` / `sticker` keys (`slock#20364`, `#triage:#1038`)
+ * from persisted V1 rows before strict decode so upgraded clients do not fail-closed on legacy caches.
  */
 fun decodeCanonicalFact(text: String): CanonicalMessageRow? =
     try {
-        val envelope = canonicalFactCodecJson.decodeFromString<CanonicalMessagePersistedV1>(text)
+        val payload = stripRetiredV1AttachmentStickerKeys(text)
+        val envelope = canonicalFactCodecJson.decodeFromString<CanonicalMessagePersistedV1>(payload)
         if (envelope.version != CANONICAL_FACT_VERSION_V1) null else envelope.toCanonicalRow()
     } catch (_: SerializationException) {
+        null
+    } catch (_: IllegalArgumentException) {
         null
     }
