@@ -5925,6 +5925,7 @@
     <string name="settings_computers_worker_runtimes_change_by_owner">Изменять это могут @%1$s (владелец этого Computer), а также владелец или администратор сервера.</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">Этот Computer публичный: изменять это может любой участник сервера.</string>
     <string name="settings_computers_worker_runtimes_change_by_connector">У этого компьютера нет владельца: изменить это может тот, кто его подключил, а также владелец или администратор сервера.</string>
+    <string name="settings_computers_worker_runtimes_change_by_list">Изменить это может любой, кто может размещать агентов на этом компьютере.</string>
     <string name="settings_computers_worker_runtimes_save_failed">Не удалось изменить %1$s для Workers. Попробуйте ещё раз.</string>
     <string name="settings_computers_handover_button">Передать</string>
     <string name="settings_computers_handover_dialog_title">Передать этот компьютер</string>
@@ -8469,6 +8470,7 @@
     <string name="agent_not_taken_creator_you">%1$s не принимает его: агента создали вы, но вас нет в списке этого компьютера.</string>
     <string name="agent_not_taken_creator_unknown">%1$s не принимает его: создателя агента нет в списке этого компьютера.</string>
     <string name="agent_not_taken_no_creator">%1$s не принимает его: агента создал не человек.</string>
+    <string name="agent_not_taken_not_automatic">%1$s не принимает агентов автоматически.</string>
     <string name="agent_not_taken_you_can_add_self">Вы можете добавить себя на странице этого компьютера.</string>
     <string name="agent_not_taken_you_can_add_other">Вы можете добавить участника %1$s на странице этого компьютера.</string>
     <string name="agent_not_taken_ask_to_add_self">Попросите участника %1$s добавить вас.</string>
@@ -8491,6 +8493,9 @@
     <string name="settings_computers_placement_not_taken_creator_you">Агента создали вы, но вас нет в списке. Когда вас добавят, этот компьютер примет агента при следующем подключении.</string>
     <string name="settings_computers_placement_not_taken_creator_unknown">Создателя агента нет в списке. Перенесите агента сюда из его профиля.</string>
     <string name="settings_computers_placement_not_taken_no_creator">Агента создал не человек. Перенесите его сюда из его профиля.</string>
+    <string name="settings_computers_placement_not_taken_not_automatic">Этот компьютер не принимает агентов автоматически.</string>
+    <string name="settings_computers_placement_not_taken_not_automatic_can_move">Этот компьютер не принимает агентов автоматически. Перенесите его сюда из его профиля.</string>
+    <string name="agent_detail_hidden_computer">Чужой компьютер</string>
     <string name="settings_computers_placement_refuses_you">Только для людей из его списка</string>
     <string name="settings_computers_placement_can_add_you_self">вы можете добавить себя</string>
     <string name="settings_computers_placement_can_add_you_other">%1$s может добавить вас</string>

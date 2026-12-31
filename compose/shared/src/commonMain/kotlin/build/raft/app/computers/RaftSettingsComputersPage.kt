@@ -3524,19 +3524,22 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         remember(sharedStores, environment.storeScope) {
             sharedStores.realtimeDomainEventOwner(environment.storeScope)
         }
+    val computerMembersOwn = computerSnapshot?.isMemberOwnComputer == true
+    val computerPlacementEnabled = computerAllowedUsersEnabled || computerMembersOwn
     rememberComputerPlacementEffect(
         controller = placementController,
         serverId = procJobsServerId?.let(::ServerId),
         machineId = target.machineId,
-        enabled = computerAllowedUsersEnabled && computerIsManaged,
+        enabled = computerPlacementEnabled && computerIsManaged,
         refreshTick = procJobsRefreshTick,
         realtimeOwner = placementRealtimeOwner,
     )
     val placementChangeFailedFallback = stringResource(Res.string.settings_computers_placement_change_failed)
     val placementBinding =
         RaftComputerPlacementBinding(
-            enabled = computerAllowedUsersEnabled,
+            enabled = computerPlacementEnabled,
             placement = placementController.placement,
+            membersOwn = computerMembersOwn,
             choosingMode = placementController.choosingMode,
             saving = placementController.saving,
             modeError = placementController.modeError,
@@ -4314,7 +4317,15 @@ private fun RaftComputerDetailBody(
                 }
             }
         }
-        if (placementBinding != null && shouldShowComputerPlacementSection(placementBinding.enabled, snapshot.computer.isComputer, placementBinding.placement)) {
+        if (
+            placementBinding != null &&
+            shouldShowComputerPlacementSection(
+                placementBinding.enabled,
+                snapshot.computer.isComputer,
+                placementBinding.placement,
+                membersOwn = placementBinding.membersOwn,
+            )
+        ) {
             item(key = "computer-placement") {
                 RaftComputerPlacementSection(
                     binding = placementBinding,

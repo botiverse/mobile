@@ -956,7 +956,8 @@ private fun MemberProfile.toAgentDetailSeed(activity: List<AgentActivityEntry>):
             avatarUrl = avatar?.wireValue,
             activityDetail = description,
             machineName = permissionBadges.firstNotNullOfOrNull { it.memberComputerLabelOrNull() },
-            machineId = permissionBadges.firstNotNullOfOrNull { it.memberComputerIdOrNull() }
+            machineId = permissionBadges.firstNotNullOfOrNull { it.memberComputerIdOrNull() },
+            computerHidden = agentComputerHidden
         ),
         directMessages = emptyList(),
         reminders = emptyList(),

@@ -6,7 +6,9 @@ import build.raft.app.runPortableCoroutineTest
 import build.raft.app.model.ServerId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -359,6 +361,46 @@ class ComputersApiTest {
             expected,
             parsed?.computers?.associate { it.id to it.sameMachineGroup }
         )
+    }
+
+    @Test
+    fun memberOwnComputerPlacementEditorCanCreateAgentsAndCanAddComputerParse() = runPortableCoroutineTest {
+        // botiverse/slock #20326: list-level `canAddComputer` and per-machine `placementEditor` + `canCreateAgents`.
+        val body =
+            """
+            {"canAddComputer":true,"machines":[
+              {"id":"c-member","name":"Lin Mac","status":"online","isComputer":true,"placementEditor":"attacher","canCreateAgents":true,"allowedUserIds":["u-lin"]},
+              {"id":"c-admin","name":"Shared Box","status":"online","isComputer":true,"placementEditor":"admins","canCreateAgents":false},
+              {"id":"c-unknown","name":"Legacy","status":"offline","isComputer":true,"placementEditor":"future_mode"}
+            ]}
+            """.trimIndent()
+        val list =
+            assertIs<DataResult.Content<ComputerListSummary>>(
+                RaftComputersApiClient(RecordingComputersApi(machinesBody = body)).machines(ServerId("server-1"), DataRequestPriority.Visible)
+            ).data
+        assertEquals(true, list.canAddComputer)
+        val byId = list.machines.associateBy { it.id }
+        assertEquals("attacher", byId.getValue("c-member").placementEditor)
+        assertTrue(byId.getValue("c-member").isMemberOwnComputer)
+        assertEquals(true, byId.getValue("c-member").canCreateAgents)
+        assertEquals("admins", byId.getValue("c-admin").placementEditor)
+        assertFalse(byId.getValue("c-admin").isMemberOwnComputer)
+        assertEquals(false, byId.getValue("c-admin").canCreateAgents)
+        assertNull(byId.getValue("c-unknown").placementEditor)
+        assertNull(byId.getValue("c-unknown").canCreateAgents)
+
+        val snap = assertNotNull(parseSharedSettingsComputers(body))
+        assertEquals(true, snap.canAddComputer)
+        assertEquals(true, snap.serverCanAddComputer)
+        val snapById = snap.computers.associateBy { it.id }
+        assertTrue(snapById.getValue("c-member").isMemberOwnComputer)
+        assertEquals(true, snapById.getValue("c-member").canCreateAgents)
+        assertEquals("admins", snapById.getValue("c-admin").placementEditor)
+        assertEquals(false, snapById.getValue("c-admin").canCreateAgents)
+
+        val legacySnap = assertNotNull(parseSharedSettingsComputers("""{"machines":[]}"""))
+        assertNull(legacySnap.serverCanAddComputer)
+        assertFalse(legacySnap.canAddComputer)
     }
 
     @Test

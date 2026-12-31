@@ -1748,6 +1748,11 @@ data class AgentDetailSummary(
     val executionMode: String? = null,
     val machineId: String? = null,
     val machineName: String? = null,
+    /**
+     * `GET /api/agents/:id` `computerHidden` (slock #20326): true when the agent runs on a limited
+     * Computer this viewer may not see (`machineId` is null). Never read as "No computer assigned".
+     */
+    val computerHidden: Boolean = false,
     val daemonVersion: String? = null,
     /** The workspace path the agent's runtime reported; null when it reported none. */
     val workspacePath: String? = null,
@@ -2779,6 +2784,8 @@ data class SettingsBillingActionSnapshot(
 data class SettingsComputersSnapshot(
     val computers: List<SettingsComputerSnapshot>,
     val canAddComputer: Boolean = false,
+    /** Server-authoritative `canAddComputer` from `GET /api/servers/:id/machines` (slock #20326); null on older servers. */
+    val serverCanAddComputer: Boolean? = null,
     val addComputerUnavailableReason: String? = null,
     val latestDaemonVersion: String? = null,
     val latestComputerVersion: String? = null,
@@ -2941,12 +2948,20 @@ data class SettingsComputerSnapshot(
     val cloudState: String? = null,
     /** Computer allowed-users list (`MachinePlacementFields`, slock #20374): non-null (including `[]`) while a list limits this Computer. */
     val allowedUserIds: List<String>? = null,
+    /** Who edits this Computer's placement list (`MachinePlacementFields`, slock #20326): `"attacher"` on a member's own Computer. */
+    val placementEditor: String? = null,
+    /** Per-viewer agent creation gate (`MachinePlacementFields`, slock #20326); null on older servers. */
+    val canCreateAgents: Boolean? = null,
     /** Computer allowed-users placement hint (`MachinePlacementFields`, slock #19911): false when this Computer's list refuses the viewer. */
     val canPlaceAgents: Boolean = true
 ) {
     /** True while a placement list limits this Computer (`allowedUserIds != null`, including empty `[]`). */
     val hasAllowedUsersList: Boolean
         get() = allowedUserIds != null
+
+    /** True when a member added this Computer (`placementEditor == "attacher"`, slock #20326). */
+    val isMemberOwnComputer: Boolean
+        get() = placementEditor == "attacher"
 }
 
 /**

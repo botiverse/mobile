@@ -5850,14 +5850,16 @@ private fun DataResult<SettingsComputersSnapshot>.withAddComputerGate(
     canManageServer: Boolean
 ): DataResult<SettingsComputersSnapshot> =
     when (this) {
-        is DataResult.Content ->
+        is DataResult.Content -> {
+            val effectiveCanAdd = data.serverCanAddComputer ?: canManageServer
             DataResult.Content(
                 data.copy(
-                    canAddComputer = canManageServer,
+                    canAddComputer = effectiveCanAdd,
                     addComputerUnavailableReason =
-                        if (canManageServer) null else data.addComputerUnavailableReason ?: "server_admin_required"
+                        if (effectiveCanAdd) null else data.addComputerUnavailableReason ?: "server_admin_required"
                 )
             )
+        }
         is DataResult.Empty -> this
         is DataResult.Error -> this
         is DataResult.NoPermission -> this

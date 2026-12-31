@@ -137,6 +137,9 @@ internal sealed interface RaftProfilePreviewComputer {
     /** An external agent runs outside Raft's Computers: "External runtime". */
     data object External : RaftProfilePreviewComputer
 
+    /** On a limited Computer this viewer may not see (`computerHidden`, slock #20326). */
+    data object Hidden : RaftProfilePreviewComputer
+
     /** "No computer assigned". */
     data object Unassigned : RaftProfilePreviewComputer
 }
@@ -214,7 +217,11 @@ internal fun raftProfilePreviewCardModel(
                     profile.permissionBadges
                         .firstNotNullOfOrNull { badge -> badge.removePrefix("computer:").takeIf { badge.startsWith("computer:") && it.isNotBlank() } }
                         ?.let(RaftProfilePreviewComputer::Named)
-                        ?: RaftProfilePreviewComputer.Unassigned
+                        ?: if (profile.agentComputerHidden) {
+                            RaftProfilePreviewComputer.Hidden
+                        } else {
+                            RaftProfilePreviewComputer.Unassigned
+                        }
             },
         readReceipt = if (isAgent && appBot == null) readReceipt else null,
         serverId = profile.serverId?.value,
@@ -454,6 +461,7 @@ internal fun RaftProfilePreviewCardContent(
                             when (computer) {
                                 is RaftProfilePreviewComputer.Named -> computer.name
                                 RaftProfilePreviewComputer.External -> stringResource(Res.string.profile_preview_external_runtime)
+                                RaftProfilePreviewComputer.Hidden -> stringResource(Res.string.agent_detail_hidden_computer)
                                 RaftProfilePreviewComputer.Unassigned -> stringResource(Res.string.member_machine_no_computer_assigned)
                             }
                     },

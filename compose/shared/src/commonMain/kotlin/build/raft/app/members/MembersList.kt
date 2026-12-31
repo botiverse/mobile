@@ -314,6 +314,7 @@ internal fun MembersListContent(
     val agents = remember(allAgents, membersQuery) { allAgents.filter { membersMatchesSearch(it, membersQuery) } }
     // Web `layout.sidebar.noMachineGroupLabel`: external and cloud agents share this group.
     val noComputerGroupLabel = stringResource(Res.string.members_agent_group_no_computer)
+    val hiddenComputerGroupLabel = stringResource(Res.string.agent_detail_hidden_computer)
     val noKnownCreatorGroupLabel = stringResource(Res.string.members_group_no_known_creator)
     val creatorSelfSuffix = stringResource(Res.string.member_label_you_suffix)
     val creatorAgentSuffix = stringResource(Res.string.members_group_agent_creator)
@@ -343,6 +344,7 @@ internal fun MembersListContent(
     fun agentMachineName(member: MemberProfile): String? =
         member.membersComputerId?.let { id -> createAgentMachines.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } }
             ?: member.membersComputerName
+            ?: if (member.agentComputerHidden) hiddenComputerGroupLabel else null
     val showAgents = tab != MembersTab.Humans
     val showHumans = payload.showHumanDirectory && tab != MembersTab.Agents
     // Web: the group headings are not toggles; the shell's snapshot keeps what it was given.
@@ -685,9 +687,10 @@ internal fun MembersListContent(
                     if (tab == MembersTab.Agents && effectiveGrouping == MembersAgentsGrouping.Computer) {
                         groupedAgentMembers(
                             agents,
-                            // Web groupAgents: the reader's own computers first, then A-Z, no computer last.
+                            // Web groupAgents: the reader's own computers first, then A-Z, hidden computers, no computer last.
                             machineOrder = membersAgentGroupMachineOrder(createAgentMachines),
-                            noComputerLabel = noComputerGroupLabel
+                            noComputerLabel = noComputerGroupLabel,
+                            hiddenComputerLabel = hiddenComputerGroupLabel,
                         ) { machineId ->
                             createAgentMachines.firstOrNull { it.id == machineId }?.name
                         }.forEach { group ->
@@ -1638,40 +1641,61 @@ internal fun groupedAgentMembers(
     members: List<MemberProfile>,
     machineOrder: List<String> = emptyList(),
     noComputerLabel: String = membersNoComputerGroupLabel,
+    hiddenComputerLabel: String = membersHiddenComputerGroupLabel,
     machineName: (machineId: String) -> String? = { null }
 ): List<MembersAgentGroup> {
     val groups = members
         .groupBy { member ->
             member.membersComputerId
                 ?: member.membersComputerName
-                ?: build.raft.app.data.MembersAgentMachineGroupNoMachineKey
+                ?: if (member.agentComputerHidden) {
+                    build.raft.app.data.MembersAgentMachineGroupHiddenMachineKey
+                } else {
+                    build.raft.app.data.MembersAgentMachineGroupNoMachineKey
+                }
         }
         .map { (key, groupedMembers) ->
             val machineId = groupedMembers.firstNotNullOfOrNull { it.membersComputerId }
+            val resolvedLabel =
+                when (key) {
+                    build.raft.app.data.MembersAgentMachineGroupHiddenMachineKey -> hiddenComputerLabel
+                    build.raft.app.data.MembersAgentMachineGroupNoMachineKey -> noComputerLabel
+                    else ->
+                        machineId?.let(machineName)?.takeIf { it.isNotBlank() }
+                            ?: groupedMembers.firstNotNullOfOrNull { it.membersComputerName }
+                            ?: machineId
+                            ?: noComputerLabel
+                }
             MembersAgentGroup(
                 key = key,
-                label = machineId?.let(machineName)?.takeIf { it.isNotBlank() }
-                    ?: groupedMembers.firstNotNullOfOrNull { it.membersComputerName }
-                    ?: machineId
-                    ?: noComputerLabel,
+                label = resolvedLabel,
                 members = groupedMembers
             )
         }
-    // Web `orderAgentMachineGroups` (artin task #53): the groups follow the Computers list
-    // ([machineOrder], see `inComputerListOrder`), a computer it doesn't show after the known ones
-    // in the order it first appeared, and the group without a computer last.
+    // Web `orderAgentMachineGroups` / `membersPageModel.ts` (slock #20326): the groups follow the
+    // Computers list ([machineOrder]), unknown visible computers next in appearance order, then
+    // hidden Computers ("Someone else's computer"), and the group without a computer last.
     val rank = machineOrder.withIndex().associate { (index, id) -> id to index }
     return groups
         .withIndex()
         .sortedWith(
             compareBy<IndexedValue<MembersAgentGroup>>(
-                { if (it.value.key == build.raft.app.data.MembersAgentMachineGroupNoMachineKey) 1 else 0 },
+                {
+                    when (it.value.key) {
+                        build.raft.app.data.MembersAgentMachineGroupNoMachineKey -> 2
+                        build.raft.app.data.MembersAgentMachineGroupHiddenMachineKey -> 1
+                        else -> 0
+                    }
+                },
                 { rank[it.value.key] ?: Int.MAX_VALUE },
                 { it.index },
             )
         )
         .map { it.value }
 }
+
+/** English default for `agent_detail_hidden_computer` (web `agent.detail.hiddenComputer`, slock #20326). */
+internal const val membersHiddenComputerGroupLabel = "Someone else's computer"
 
 /**
  * Web `members.page.group.noComputer` ("External & cloud"): the one group of every agent without

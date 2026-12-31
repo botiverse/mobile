@@ -949,6 +949,8 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
     val executionMode: String?,
     val machineId: String?,
     val machineName: String?,
+    /** `GET /api/agents/:id` `computerHidden` (slock #20326): true when on a Computer hidden from this viewer. */
+    val computerHidden: Boolean = false,
     val daemonVersion: String?,
     /** The workspace path the agent's runtime reported (`runtimeProfile.current.workspacePathRef`). */
     val workspacePath: String? = null,
@@ -1063,6 +1065,7 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         executionMode = executionMode,
         machineId = machineId,
         machineName = machineName,
+        computerHidden = computerHidden,
         daemonVersion = daemonVersion,
         workspacePath = workspacePath,
         avatarUrl = avatarUrl,
@@ -1404,6 +1407,7 @@ private data class AgentWireDto(
     val reasoningEffort: String? = null,
     val executionMode: String? = null,
     val machineId: String? = null,
+    val computerHidden: Boolean? = null,
     val avatarUrl: String? = null,
     val creatorId: String? = null,
     val creatorType: String? = null,
@@ -1590,6 +1594,7 @@ private fun AgentWireDto.toSummary(): AgentSummary? {
         // unbound/released, the server clears `machineId` to null while leaving `runtimeProfile.current`.
         machineId = machineId?.takeIf { it.isNotBlank() },
         machineName = currentProfile?.machineName,
+        computerHidden = computerHidden == true && machineId.isNullOrBlank(),
         daemonVersion = daemonVersion ?: currentProfile?.daemonVersion,
         workspacePath = currentProfile?.workspacePathRef.runtimeProfileRefPath(),
         avatarUrl = avatarUrl,

@@ -87,10 +87,15 @@ internal fun RaftComputerWorkerRuntimesSection(
     val rows = remember(computer.runtimes, turnedOn) { raftComputerWorkerRuntimeRows(computer.runtimes, turnedOn) }
     val canChange = computer.canChangeWorkerRuntimes
     val ownerName = computer.owner?.name?.trim()?.takeIf { it.isNotEmpty() }
-    val publicComputer = computer.workerRuntimesChangeBy != "owner_or_admin" || ownerName == null
+    // Web MachineWorkerRuntimesSection (slock #20326 + #20376): on a limited Computer a member
+    // added, its placement list decides Worker runtimes — for owners and admins too.
+    val itsList = computer.isMemberOwnComputer && computer.hasAllowedUsersList
+    val publicComputer = !itsList && (computer.workerRuntimesChangeBy != "owner_or_admin" || ownerName == null)
     val changeByText =
         when {
-            !publicComputer ->
+            itsList ->
+                stringResource(Res.string.settings_computers_worker_runtimes_change_by_list)
+            !publicComputer && ownerName != null ->
                 stringResource(Res.string.settings_computers_worker_runtimes_change_by_owner, ownerName)
             computer.workerRuntimesChangeBy == "any_member" ->
                 stringResource(Res.string.settings_computers_worker_runtimes_change_by_any_member)

@@ -902,6 +902,139 @@ class ComputerAllowedUsersTest {
         assertEquals(listOf(MemberId("u-ada")), computerPlacementAddableMembers(listPlacement, members).map { it.id })
     }
 
+    @Test
+    fun notAutomaticReasonMemberOwnReadOnlyPlacementAndHiddenComputerAwaitsBehavior() {
+        // 1. `not_automatic` parses cleanly in both placement `notTaken` and agent `notTakenBy` (slock #20326).
+        val placement =
+            assertNotNull(
+                parseComputerPlacement(
+                    """
+                    {
+                      "mode": "list",
+                      "attachedBy": { "userId": "u-lin", "name": "lin" },
+                      "users": [],
+                      "notTaken": [
+                        { "agentId": "a-1", "name": "atlas", "reason": "not_automatic", "creator": { "userId": "u-lin", "name": "lin" } }
+                      ],
+                      "canEdit": false,
+                      "canPlace": true
+                    }
+                    """.trimIndent(),
+                ),
+            )
+        assertEquals(ComputerNotTakenReason.NotAutomatic, placement.notTaken.single().reason)
+
+        val notTakenBy =
+            parseAgentNotTakenByFromDetailBody(
+                """
+                {
+                  "notTakenBy": [
+                    {
+                      "machineId": "m-1",
+                      "machineName": "lin-mac",
+                      "reason": "not_automatic",
+                      "creator": { "userId": "u-lin", "name": "lin" },
+                      "ask": { "userId": "u-lin", "name": "lin" }
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            )
+        assertEquals(1, notTakenBy.size)
+        assertEquals(ComputerNotTakenReason.NotAutomatic, notTakenBy.single().reason)
+
+        // 2. `formatAgentNotTakenEntryParts` renders `not_automatic` with optional "you can move" suffix.
+        val copy =
+            build.raft.app.members.AgentNotTakenCopy(
+                creator = { c, p -> "$c creator $p" },
+                creatorYou = { c -> "$c you" },
+                creatorUnknown = { c -> "$c unknown" },
+                noCreator = { c -> "$c none" },
+                notAutomatic = { c -> "$c doesn't take agents by itself." },
+                youCanAddSelf = "add self",
+                youCanAddOther = { "add $it" },
+                askToAddSelf = { "ask $it self" },
+                askToAddOther = { a, p -> "ask $a for $p" },
+                askAdminToAddSelf = "ask admin self",
+                askAdminToAddOther = { "ask admin for $it" },
+                youCanMove = "You can move it there from its profile.",
+                askToMove = { "ask $it move" },
+                askAdminToMove = "ask admin move",
+            )
+        val (whyCanMove, nextCanMove) =
+            build.raft.app.members.formatAgentNotTakenEntryParts(
+                entry = notTakenBy.single(),
+                computerPlaceholder = "lin-mac",
+                currentUserId = "u-other",
+                canEditMachines = false,
+                resolveName = { it.name },
+                copy = copy,
+                canMoveNotAutomatic = true,
+            )
+        assertEquals("lin-mac doesn't take agents by itself.", whyCanMove)
+        assertEquals("You can move it there from its profile.", nextCanMove)
+
+        // Even when the viewer is `ask` (attacher) or an admin, `canMoveNotAutomatic = false`
+        // (e.g. cannot view private agent surfaces or machine is not placeable) hides the move line.
+        val (_, nextCannotMove) =
+            build.raft.app.members.formatAgentNotTakenEntryParts(
+                entry = notTakenBy.single(),
+                computerPlaceholder = "lin-mac",
+                currentUserId = "u-lin",
+                canEditMachines = true,
+                resolveName = { it.name },
+                copy = copy,
+                canMoveNotAutomatic = false,
+            )
+        assertEquals("", nextCannotMove)
+
+        // 5. `agentMigrateCardPlacesWithoutSource` treats `computerHidden = true` as on a Computer
+        //    (so it is a Pro migration unless `computer_access_revoked`, never placed without source).
+        assertFalse(
+            build.raft.app.thread.agentMigrateCardPlacesWithoutSource(
+                executionMode = "byoc",
+                machineId = null,
+                blockedReason = null,
+                computerHidden = true,
+            ),
+        )
+        assertTrue(
+            build.raft.app.thread.agentMigrateCardPlacesWithoutSource(
+                executionMode = "byoc",
+                machineId = null,
+                blockedReason = "computer_access_revoked",
+                computerHidden = true,
+            ),
+        )
+
+        // 3. `shouldShowComputerPlacementSection` hides a revoked, empty member's Computer read-only
+        //    and keeps a populated member's Computer visible read-only for owners/admins.
+        val emptyRevoked =
+            ComputerPlacement(
+                mode = ComputerPlacementMode.List,
+                attachedBy = null,
+                users = emptyList(),
+                notTaken = emptyList(),
+                canEdit = false,
+                canPlace = false,
+            )
+        assertFalse(shouldShowComputerPlacementSection(enabled = true, isComputer = true, placement = emptyRevoked, membersOwn = true))
+        assertTrue(shouldShowComputerPlacementSection(enabled = true, isComputer = true, placement = placement, membersOwn = true))
+
+        // 4. `membersAgentAwaitsComputer` treats `computerHidden = true` as on a Computer (not awaiting one).
+        assertFalse(
+            build.raft.app.members.membersAgentAwaitsComputer(
+                machineId = null,
+                deleted = false,
+                isExternalAgent = false,
+                runtime = "claude",
+                managedByApp = false,
+                isBoundedPublicProjection = false,
+                computerHidden = true,
+            ),
+        )
+    }
+
     private fun sampleMigrationReasonCopy(): AgentMigrationTargetReasonCopy =
         AgentMigrationTargetReasonCopy(
             offline = "Offline",

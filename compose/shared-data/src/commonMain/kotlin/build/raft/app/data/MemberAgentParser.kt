@@ -170,6 +170,7 @@ private data class WireAgent(
     val creatorId: String? = null,
     val creator: WireAgentCreator? = null,
     val machineId: String? = null,
+    val computerHidden: Boolean? = null,
     val activity: String? = null,
     val activityKind: String? = null,
     val activityDetail: String? = null,
@@ -1399,6 +1400,9 @@ private fun WireAgent.toMemberProfile(): MemberProfile {
         agentMoving = moving,
         membershipStatus = if (deletedAt.isNullOrBlank()) null else "deleted",
         agentDeletedAt = deletedAt?.takeIf { it.isNotBlank() },
+        agentComputerHidden =
+            computerHidden == true &&
+                firstNonBlank(computerId, machineId) == null,
         lastSeenAt = lastSeenAt?.takeIf { it.isNotBlank() },
         assistantPausedAt = assistantPausedAt?.takeIf { it.isNotBlank() },
         assistantPausedByName =

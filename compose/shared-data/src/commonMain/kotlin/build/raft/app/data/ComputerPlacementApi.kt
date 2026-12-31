@@ -41,7 +41,8 @@ data class ComputerPlacementPerson(
 /** Why a Computer did not take an agent that is on no Computer when it connected. */
 enum class ComputerNotTakenReason(val wire: String) {
     CreatorNotAllowed("creator_not_allowed"),
-    NoCreator("no_creator");
+    NoCreator("no_creator"),
+    NotAutomatic("not_automatic");
 
     companion object {
         fun fromWire(value: String?): ComputerNotTakenReason? = entries.firstOrNull { it.wire == value }

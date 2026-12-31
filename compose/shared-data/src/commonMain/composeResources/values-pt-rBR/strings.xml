@@ -5925,6 +5925,7 @@
     <string name="settings_computers_worker_runtimes_change_by_owner">@%1$s, proprietário deste Computer, ou um proprietário ou administrador do servidor pode alterar isso.</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">Este Computer é público: qualquer membro deste servidor pode alterar isso.</string>
     <string name="settings_computers_worker_runtimes_change_by_connector">Este computador não tem proprietário: quem o vinculou, ou um proprietário ou administrador do servidor, pode alterar isso.</string>
+    <string name="settings_computers_worker_runtimes_change_by_list">Quem pode colocar agentes neste computador pode alterar isso.</string>
     <string name="settings_computers_worker_runtimes_save_failed">Não foi possível alterar %1$s para Workers. Tente de novo.</string>
     <string name="settings_computers_handover_button">Repassar</string>
     <string name="settings_computers_handover_dialog_title">Repassar este computador</string>
@@ -8469,6 +8470,7 @@
     <string name="agent_not_taken_creator_you">%1$s não o aceita: foi criado por você, que não está na lista desse computador.</string>
     <string name="agent_not_taken_creator_unknown">%1$s não o aceita: quem o criou não está na lista desse computador.</string>
     <string name="agent_not_taken_no_creator">%1$s não o aceita: não foi criado por uma pessoa.</string>
+    <string name="agent_not_taken_not_automatic">%1$s não aceita agentes automaticamente.</string>
     <string name="agent_not_taken_you_can_add_self">Você pode se adicionar na página desse computador.</string>
     <string name="agent_not_taken_you_can_add_other">Você pode adicionar %1$s na página desse computador.</string>
     <string name="agent_not_taken_ask_to_add_self">Peça a %1$s para adicionar você.</string>
@@ -8491,6 +8493,9 @@
     <string name="settings_computers_placement_not_taken_creator_you">Foi criado por você, que não está na lista. Depois que você for adicionado, este computador o aceitará na próxima vez que se conectar.</string>
     <string name="settings_computers_placement_not_taken_creator_unknown">Quem o criou não está na lista. Mova-o para cá pelo perfil dele.</string>
     <string name="settings_computers_placement_not_taken_no_creator">Não foi criado por uma pessoa. Mova-o para cá pelo perfil dele.</string>
+    <string name="settings_computers_placement_not_taken_not_automatic">Este computador não aceita agentes automaticamente.</string>
+    <string name="settings_computers_placement_not_taken_not_automatic_can_move">Este computador não aceita agentes automaticamente. Mova-o para cá pelo perfil dele.</string>
+    <string name="agent_detail_hidden_computer">O computador de outra pessoa</string>
     <string name="settings_computers_placement_refuses_you">Somente pessoas da lista dele</string>
     <string name="settings_computers_placement_can_add_you_self">você pode se adicionar</string>
     <string name="settings_computers_placement_can_add_you_other">%1$s pode adicionar você</string>

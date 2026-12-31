@@ -588,7 +588,10 @@ internal fun AgentMigrationSection(
 @Composable
 private fun agentMigrationComputerLabel(inputs: AgentMigrationSectionInputs, machineId: String?): String {
     if (machineId.isNullOrBlank()) return stringResource(Res.string.agent_migration_detail_unknown_computer)
-    return inputs.computers.firstOrNull { it.id == machineId }?.name ?: machineId.take(8)
+    // Web presentation.ts (slock #20326): a machine id not in this viewer's list may be a hidden
+    // Computer; never fall back to a raw id prefix.
+    return inputs.computers.firstOrNull { it.id == machineId }?.name
+        ?: stringResource(Res.string.agent_migration_detail_unknown_computer)
 }
 
 private fun agentMigrationComputerOnline(inputs: AgentMigrationSectionInputs, machineId: String?): Boolean? {

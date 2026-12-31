@@ -182,7 +182,11 @@ internal fun MembersAgentSkillsSection(
     val summary = detail?.summary
     val isExternal = summary?.isExternal == true || isExternalAgentRuntime(summary?.runtime)
     val hasNoComputer =
-        detail != null && summary != null && summary.machineId.isNullOrBlank() && (!detail.fromSeed || isExternal)
+        detail != null &&
+            summary != null &&
+            summary.machineId.isNullOrBlank() &&
+            !summary.computerHidden &&
+            (!detail.fromSeed || isExternal)
     val skillsSnapshot = detail?.skills
     val skillsState = skillsSnapshot?.state ?: AgentSkillsState.Ok
     val groups =
