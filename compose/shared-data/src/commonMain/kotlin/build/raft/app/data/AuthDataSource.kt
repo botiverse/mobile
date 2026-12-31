@@ -1696,6 +1696,11 @@ class SharedAuthDataSource(
             val avatarRetirement = captureAvatarOwnerRetirement(session)
             var serverRevocation: String = "skipped_no_session"
             if (session != null) {
+                // Hang up and dismiss any active or ended agent voice call BEFORE revoking tokens
+                // or clearing the session so `/stop` authenticates as the outgoing account (#20382).
+                RaftAgentVoiceCallSessionLifecycle.endForSessionChange(
+                    accessToken = session.accessToken.trim().takeIf { it.isNotEmpty() },
+                )
                 runCatchingPreservingCancellation {
                     RaftPendingMessageDeleteLogoutFlusher.flushBeforeLogout()
                 }.onFailure { throwable ->
@@ -1772,6 +1777,7 @@ class SharedAuthDataSource(
                     serviceNoticeStore?.noteSignedOutServerUnconfirmed()
                 }
             } else {
+                RaftAgentVoiceCallSessionLifecycle.endForSessionChange(accessToken = null)
                 sessionStore.clearSession(reason = "logout", source = "auth_data_source_logout")
                 retireCapturedAvatarOwners(avatarRetirement, source = "logout")
                 clearAccountImageCaches(source = "logout")
@@ -1789,6 +1795,14 @@ class SharedAuthDataSource(
         revokePreviousSession: Boolean = false,
     ) {
         val previous = sessionStore.readSession()
+        RaftAgentVoiceCallSessionLifecycle.endForSessionChange(
+            accessToken =
+                if (revokePreviousSession) {
+                    previous?.accessToken?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                },
+        )
         if (revokePreviousSession && previous != null) {
             revokeAuthSessionBestEffort(
                 api = api,
@@ -1820,6 +1834,13 @@ class SharedAuthDataSource(
                 ?.takeIf { accountChanged }
                 ?.let(::captureAvatarOwnerRetirement)
         if (!isCurrent()) return false
+        if (accountChanged) {
+            // Hang up and dismiss any active or ended agent voice call BEFORE revoking or replacing
+            // the prior session so `/stop` goes out as the prior account, never the incoming one (#20382).
+            RaftAgentVoiceCallSessionLifecycle.endForSessionChange(
+                accessToken = previous?.accessToken?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        }
         if (revokePreviousSession && previous != null && !previous.sharesTokenWith(session)) {
             revokeAuthSessionBestEffort(
                 api = api,

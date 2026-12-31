@@ -154,6 +154,14 @@ interface AgentCodexRealtimeApi {
 
     /** `true` when the server took the stop (204); a 404 (already over, or not this caller's) is `false`. */
     suspend fun stop(serverId: String, agentId: String, callId: String): Boolean
+
+    /**
+     * Stops a call authenticated explicitly with [accessToken] (the prior account's verified token on
+     * logout or account switch, slock #20382), never reading the ambient session store so a stop can
+     * never go out as an incoming account.
+     */
+    suspend fun stopWithAccessToken(serverId: String, agentId: String, callId: String, accessToken: String): Boolean =
+        stop(serverId, agentId, callId)
 }
 
 @RaftCoreInternalApi
@@ -211,6 +219,36 @@ class RaftAgentCodexRealtimeNetworkApi(
         } catch (_: Exception) {
             false
         }
+
+    override suspend fun stopWithAccessToken(
+        serverId: String,
+        agentId: String,
+        callId: String,
+        accessToken: String,
+    ): Boolean {
+        val token = accessToken.trim().takeIf { it.isNotEmpty() } ?: return false
+        val baseUrl = networkClient.currentApiBaseUrl()?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return false
+        val path = "agents/${agentId.percentEncode()}/codex-realtime/calls/${callId.percentEncode()}/stop"
+        return try {
+            networkClient.requestRawAbsoluteUrl(
+                priority = DataRequestPriority.Foreground,
+                url = "$baseUrl/$path",
+                method = "POST",
+                headers =
+                    mapOf(
+                        "Authorization" to "Bearer $token",
+                        "X-Server-Id" to serverId,
+                        "Content-Type" to "application/json",
+                        "Accept" to "application/json",
+                    ),
+                bodyText = "{}",
+            ).isSuccessful
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            false
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

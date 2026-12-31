@@ -3823,10 +3823,26 @@ internal class RaftSharedStoreProvider private constructor(
             onEnded = ::emitAgentVoiceCallEnded,
             log = log,
         ).also { store ->
+            RaftAgentVoiceCallSessionLifecycle.register(store) { accessToken ->
+                store.endForSessionChange(accessToken = accessToken)
+            }
             threadSendScope.launch {
+                var lastUserId = authStore.readSession()?.user?.id?.trim()?.takeIf { it.isNotEmpty() }
                 authStore.authSessionEvents.collect { event ->
-                    if (event is AuthSessionEvent.Cleared) {
-                        store.resetOnSignOut()
+                    when (event) {
+                        is AuthSessionEvent.Cleared -> {
+                            lastUserId = null
+                            store.endForSessionChange(accessToken = null)
+                        }
+                        is AuthSessionEvent.Authenticated -> {
+                            val currentUserId = authStore.readSession()?.user?.id?.trim()?.takeIf { it.isNotEmpty() }
+                            if (lastUserId != null && currentUserId != lastUserId) {
+                                store.endForSessionChange(accessToken = null)
+                            }
+                            lastUserId = currentUserId
+                        }
+                        is AuthSessionEvent.TokensRotated,
+                        is AuthSessionEvent.BindingMetadataChanged -> Unit
                     }
                 }
             }
@@ -7326,6 +7342,7 @@ internal class RaftSharedStoreProvider private constructor(
                             diagnosticsLogger = realtimeAuthorityDiagnosticsLogger,
                             onPreservedOutboxDetected = preservedOutboxReLoginCoordinator::onPreservedEntriesDetected,
                             onBindingRetiredExtra = { retired ->
+                                RaftAgentVoiceCallSessionLifecycle.endForSessionChange(accessToken = null)
                                 serverFeatureFlags.clearAll()
                                 syncCoreThreadRepliesStore.clearMemory()
                                 agentMovingTracker.clear()

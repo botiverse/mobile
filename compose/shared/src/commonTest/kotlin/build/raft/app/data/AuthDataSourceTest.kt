@@ -1029,6 +1029,57 @@ class AuthDataSourceTest {
     }
 
     @Test
+    fun logoutEndsVoiceCallWithPriorAccessTokenBeforeRevokingSession() = runBlocking {
+        val events = mutableListOf<String>()
+        val store = InMemoryRaftAuthSessionStore(storedSession().copy(accessToken = "outgoing-call-token"))
+        val api = FakeAuthApi(onLogoutRequest = { events += "auth_logout" })
+        val owner = Any()
+        var capturedToken: String? = null
+        RaftAgentVoiceCallSessionLifecycle.register(owner) { token ->
+            capturedToken = token
+            events += "voice_call_end"
+        }
+        try {
+            val result = SharedAuthDataSource(transport = api, sessionStore = store).logout()
+            assertTrue(result is SharedAuthResult.Success)
+            assertEquals("outgoing-call-token", capturedToken)
+            assertEquals(listOf("voice_call_end", "auth_logout"), events)
+            assertNull(store.readSession())
+        } finally {
+            RaftAgentVoiceCallSessionLifecycle.unregister(owner)
+        }
+    }
+
+    @Test
+    fun loginAsDifferentAccountEndsVoiceCallWithPriorAccessTokenBeforeReplacingSession() = runBlocking {
+        val store = InMemoryRaftAuthSessionStore(storedSession().copy(accessToken = "account-a-token"))
+        val api =
+            FakeAuthApi(
+                loginResponse =
+                    AuthNetworkResponse(
+                        200,
+                        """{"user":{"id":"user-2","email":"user2@slock.ai","emailVerified":true},"accessToken":"account-b-token","refreshToken":"refresh-b"}"""
+                    )
+            )
+        val owner = Any()
+        var capturedToken: String? = null
+        var sessionUserWhenHookRan: String? = null
+        RaftAgentVoiceCallSessionLifecycle.register(owner) { token ->
+            capturedToken = token
+            sessionUserWhenHookRan = runBlocking { store.readSession()?.user?.id }
+        }
+        try {
+            val result = SharedAuthDataSource(transport = api, sessionStore = store).login("user2@slock.ai", "password")
+            assertTrue(result is SharedAuthResult.Success)
+            assertEquals("account-a-token", capturedToken)
+            assertEquals("user-1", sessionUserWhenHookRan, "must run BEFORE replacing the stored session")
+            assertEquals("user-2", store.readSession()?.user?.id)
+        } finally {
+            RaftAgentVoiceCallSessionLifecycle.unregister(owner)
+        }
+    }
+
+    @Test
     fun logoutClearsPersistentWebViewAuthStorage() = runBlocking {
         var clearedCount = 0
         val store = InMemoryRaftAuthSessionStore(storedSession())

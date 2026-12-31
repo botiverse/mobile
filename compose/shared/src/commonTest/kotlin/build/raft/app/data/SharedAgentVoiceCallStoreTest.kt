@@ -29,6 +29,7 @@ class SharedAgentVoiceCallStoreTest {
     private class FakeApi {
         val offers = mutableListOf<String>()
         val stops = mutableListOf<String>()
+        val explicitStops = mutableListOf<Pair<String, String>>()
         var answer = CompletableDeferred<AgentCodexRealtimeStartOutcome>()
 
         val api =
@@ -40,6 +41,16 @@ class SharedAgentVoiceCallStoreTest {
 
                 override suspend fun stop(serverId: String, agentId: String, callId: String): Boolean {
                     stops += callId
+                    return true
+                }
+
+                override suspend fun stopWithAccessToken(
+                    serverId: String,
+                    agentId: String,
+                    callId: String,
+                    accessToken: String,
+                ): Boolean {
+                    explicitStops += callId to accessToken
                     return true
                 }
             }
@@ -514,5 +525,156 @@ class SharedAgentVoiceCallStoreTest {
         assertTrue(tracker.isConnected("srv-2"))
         tracker.reset()
         assertFalse(tracker.isConnected("srv-2"))
+    }
+
+    @Test fun endForSessionChangeWithAccessTokenStopsWithPriorTokenAndDismisses() = runTest {
+        val h = Harness(this)
+        h.live()
+        h.store.endForSessionChange(accessToken = "  prior-account-token  ")
+        runCurrent()
+        assertNull(h.store.call.value)
+        assertTrue(h.transport.media.closed)
+        assertNull(h.events.sink)
+        assertEquals(emptyList(), h.api.stops, "must not use ambient session auth after session change")
+        assertEquals(listOf(callId to "prior-account-token"), h.api.explicitStops)
+        assertEquals(AgentVoiceCallEndCause.SignedOut, h.ended.single().cause)
+    }
+
+    @Test fun endForSessionChangeWithoutTokenTearsDownLocallyWithoutCallingServer() = runTest {
+        val h = Harness(this)
+        h.live()
+        h.store.endForSessionChange(accessToken = null)
+        runCurrent()
+        assertNull(h.store.call.value)
+        assertTrue(h.transport.media.closed)
+        assertNull(h.events.sink)
+        assertEquals(emptyList(), h.api.stops)
+        assertEquals(emptyList(), h.api.explicitStops)
+        assertEquals(AgentVoiceCallEndCause.SignedOut, h.ended.single().cause)
+    }
+
+    @Test fun endForSessionChangeWhileStartInFlightUsesExplicitTokenOrSkipsStopOnLateAnswer() = runTest {
+        // Case 1: explicit prior-account token captured before session swap -> late 201 stops with that token.
+        val withToken = Harness(this)
+        withToken.start()
+        withToken.listener.onOfferReady("offer-sdp")
+        runCurrent()
+        withToken.store.endForSessionChange(accessToken = "prior-token-inflight")
+        runCurrent()
+        assertNull(withToken.store.call.value)
+        withToken.api.answer.complete(
+            AgentCodexRealtimeStartOutcome.Started(AgentCodexRealtimeCallStarted(callId, "answer-sdp", null)),
+        )
+        runCurrent()
+        assertEquals(emptyList(), withToken.api.stops)
+        assertEquals(listOf(callId to "prior-token-inflight"), withToken.api.explicitStops)
+
+        // Case 2: external session clear (no prior token) -> late 201 must NOT call /stop as the incoming account.
+        val withoutToken = Harness(this)
+        withoutToken.start()
+        withoutToken.listener.onOfferReady("offer-sdp")
+        runCurrent()
+        withoutToken.store.endForSessionChange(accessToken = null)
+        runCurrent()
+        assertNull(withoutToken.store.call.value)
+        withoutToken.api.answer.complete(
+            AgentCodexRealtimeStartOutcome.Started(AgentCodexRealtimeCallStarted(callId, "answer-sdp", null)),
+        )
+        runCurrent()
+        assertEquals(emptyList(), withoutToken.api.stops)
+        assertEquals(emptyList(), withoutToken.api.explicitStops)
+    }
+
+    @Test fun endForSessionChangeAndResetOnSignOutDismissAlreadyEndedAndFailedCards() = runTest {
+        // Already ended call summary card must be dismissed on account switch / sign-out.
+        val endedHarness = Harness(this)
+        endedHarness.live()
+        endedHarness.store.hangUp()
+        runCurrent()
+        assertEquals(AgentVoiceCallPhase.Ended, endedHarness.state.phase)
+        assertEquals(1, endedHarness.ended.size)
+
+        endedHarness.store.endForSessionChange(accessToken = "prior-tok")
+        runCurrent()
+        assertNull(endedHarness.store.call.value)
+        assertEquals(1, endedHarness.ended.size, "must not double-report an already-ended call")
+        assertEquals(emptyList(), endedHarness.api.explicitStops)
+
+        // Failed call card must also be dismissed on resetOnSignOut().
+        val failedHarness = Harness(this)
+        failedHarness.start()
+        failedHarness.listener.onOfferReady("offer-sdp")
+        failedHarness.api.answer.complete(
+            AgentCodexRealtimeStartOutcome.Refused(AgentVoiceCallProblem.AgentOffline, code = "agent_offline"),
+        )
+        runCurrent()
+        assertEquals(AgentVoiceCallPhase.Failed, failedHarness.state.phase)
+
+        failedHarness.store.resetOnSignOut()
+        runCurrent()
+        assertNull(failedHarness.store.call.value)
+        assertEquals(1, failedHarness.ended.size)
+    }
+
+    @Test fun networkApiStopWithAccessTokenPostsDirectlyWithExplicitBearer() = runTest {
+        var ambientCalls = 0
+        var rawUrl: String? = null
+        var rawMethod: String? = null
+        var rawHeaders: Map<String, String> = emptyMap()
+        var rawBody: String? = null
+        val client =
+            object : RaftNetworkClient {
+                override fun currentApiBaseUrl(): String = "https://api.raft.build/api/"
+
+                override suspend fun request(
+                    priority: DataRequestPriority,
+                    path: String,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: build.raft.app.model.ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse {
+                    ambientCalls += 1
+                    return HomeNetworkResponse(code = 204, bodyText = "")
+                }
+
+                override suspend fun requestRawAbsoluteUrl(
+                    priority: DataRequestPriority,
+                    url: String,
+                    method: String,
+                    headers: Map<String, String>,
+                    bodyText: String?,
+                ): HomeNetworkResponse {
+                    rawUrl = url
+                    rawMethod = method
+                    rawHeaders = headers
+                    rawBody = bodyText
+                    return HomeNetworkResponse(code = 204, bodyText = "")
+                }
+            }
+        val api = RaftAgentCodexRealtimeNetworkApi(client)
+        val ok = api.stopWithAccessToken("srv-1", "agent-1", callId, "  prior-secret-tok  ")
+        assertTrue(ok)
+        assertEquals(0, ambientCalls, "must never read ambient session store")
+        assertEquals("https://api.raft.build/api/agents/agent-1/codex-realtime/calls/$callId/stop", rawUrl)
+        assertEquals("POST", rawMethod)
+        assertEquals("Bearer prior-secret-tok", rawHeaders["Authorization"])
+        assertEquals("srv-1", rawHeaders["X-Server-Id"])
+        assertEquals("{}", rawBody)
+    }
+
+    @Test fun sessionLifecycleRegistryNotifiesRegisteredStoresAndUnregistersCleanly() {
+        val owner = Any()
+        val received = mutableListOf<String?>()
+        RaftAgentVoiceCallSessionLifecycle.register(owner) { received += it }
+        try {
+            RaftAgentVoiceCallSessionLifecycle.endForSessionChange("tok-1")
+            RaftAgentVoiceCallSessionLifecycle.endForSessionChange(null)
+            assertEquals(listOf("tok-1", null), received)
+        } finally {
+            RaftAgentVoiceCallSessionLifecycle.unregister(owner)
+        }
+        RaftAgentVoiceCallSessionLifecycle.endForSessionChange("tok-after-unregister")
+        assertEquals(listOf("tok-1", null), received)
     }
 }
