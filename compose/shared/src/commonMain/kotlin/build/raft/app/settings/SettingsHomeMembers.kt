@@ -771,7 +771,12 @@ internal fun SharedMembersScreen(
                             createAgentFormStore = createAgentFormStore,
                             createAgentServerId = serverId,
                             createAgentTakenAgentNames = liveMembers.takenAgentNames(),
-                            createAgentAddComputer = { pager.openSettingsComputersPage(storeScope, openAddComputer = true) }
+                            createAgentAddComputer =
+                                if (computersSlice.canAddComputer ?: membersPayload.canCreateAgents) {
+                                    { pager.openSettingsComputersPage(storeScope, openAddComputer = true) }
+                                } else {
+                                    null
+                                }
                         ),
                         inviteHuman = MembersInviteHumanInputs(inviteHumanDialog = inviteHumanDialog),
                         bottomContentPadding = bottomContentPadding,

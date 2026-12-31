@@ -845,7 +845,12 @@ internal fun MembersPageContent(
                 } else {
                     null
                 },
-            createAgentAddComputer = { pager.openSettingsComputersPage(storeScope, openAddComputer = true) },
+            createAgentAddComputer =
+                if (computersSlice.canAddComputer ?: payload.canCreateAgents) {
+                    { pager.openSettingsComputersPage(storeScope, openAddComputer = true) }
+                } else {
+                    null
+                },
         ),
         inviteHuman = MembersInviteHumanInputs(inviteHumanDialog = inviteHumanDialog),
         // Task #409: persist per-machine collapse under the session user id.

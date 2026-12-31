@@ -281,7 +281,11 @@ internal sealed interface RaftComputersListModel {
 
     data class Failed(val failure: RaftComputersFailure) : RaftComputersListModel
 
-    data class Empty(val canAddComputer: Boolean) : RaftComputersListModel
+    data class Empty(
+        val canAddComputer: Boolean,
+        /** True when the viewer's server role manages machines (`owner` / `admin`; web `capabilities.createAgents`). */
+        val canManageServer: Boolean = false,
+    ) : RaftComputersListModel
 
     data class Content(
         val rows: List<RaftComputerRowModel>,
@@ -319,7 +323,10 @@ internal fun raftComputersListModel(
         is ScreenLoadState.Content -> {
             val snapshot = state.data
             if (snapshot.computers.isEmpty()) {
-                RaftComputersListModel.Empty(canAddComputer = snapshot.canAddComputer)
+                RaftComputersListModel.Empty(
+                    canAddComputer = snapshot.canAddComputer,
+                    canManageServer = snapshot.canManageServer,
+                )
             } else {
                 val rows = snapshot.computers.map { it.toRaftComputerRow(nowMillis) }
                 RaftComputersListModel.Content(

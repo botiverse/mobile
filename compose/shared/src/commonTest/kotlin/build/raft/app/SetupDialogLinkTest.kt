@@ -238,7 +238,34 @@ class SetupDialogLinkTest {
                 )
             ),
         )
+        assertEquals(false, raftComputersOpenCreateAgentOnLoad(ScreenLoadState.Empty(build.raft.app.data.EmptyReason.NoSettingsAvailable)))
         assertEquals(false, raftComputersOpenCreateAgentOnLoad(ScreenLoadState.Error(ScreenError(code = "network", retryable = true))))
+        val emptyAdminModel =
+            assertIs<RaftComputersListModel.Empty>(
+                raftComputersListModel(
+                    ScreenLoadState.Content(
+                        SettingsComputersSnapshot(
+                            computers = emptyList(),
+                            canAddComputer = true,
+                            canManageServer = true,
+                        )
+                    )
+                )
+            )
+        assertTrue(emptyAdminModel.canManageServer)
+        val emptyMemberModel =
+            assertIs<RaftComputersListModel.Empty>(
+                raftComputersListModel(
+                    ScreenLoadState.Content(
+                        SettingsComputersSnapshot(
+                            computers = emptyList(),
+                            canAddComputer = true,
+                            canManageServer = false,
+                        )
+                    )
+                )
+            )
+        assertFalse(emptyMemberModel.canManageServer)
     }
 
     private class FakeSetupDialogHost(initial: StoredAuthSession) : RaftSetupDialogLinkExecutionHost {

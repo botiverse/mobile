@@ -294,7 +294,7 @@ class ComputerOthersAgentsApiTest {
                 if (call.path == "servers/srv-1/machines/m-1/unbind-agents") {
                     HomeNetworkResponse(code = 200, bodyText = """{"unbound":["a-1","a-2"]}""")
                 } else {
-                    HomeNetworkResponse(code = 403, errorBodyText = """{"code":"forbidden","error":"Only the attacher may unbind."}""")
+                    HomeNetworkResponse(code = 403, bodyText = null, errorBodyText = """{"code":"forbidden","error":"Only the attacher may unbind."}""")
                 }
             }
         val repo = NetworkComputerOthersAgentsRepository(network)

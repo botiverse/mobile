@@ -123,7 +123,7 @@ internal fun RaftComputerCreateAgentDialog(
         seatLimit = agentLimit.seatState,
         onUpgrade = onUpgrade,
         onUpgradeWithAgentName = onUpgradeWithAgentName,
-        onAddComputer = onAddComputer,
+        onAddComputer = onAddComputer.takeIf { picker.canAddComputer ?: canCreateAgentsByRole },
         onDismiss = { if (!submitting) onDismiss() },
         onSubmit = { submit(it) },
     )

@@ -3,6 +3,7 @@ type: added
 area: settings
 platforms: [android, ios, desktop]
 rollout: flag:computer_allowed_users_v0
+pull_request: 7307
 ---
 
 ## zh-CN

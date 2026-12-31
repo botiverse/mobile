@@ -307,8 +307,7 @@ internal fun raftComputersOpenAddOnLoad(state: ScreenLoadState<SettingsComputers
 /**
  * The pending "open Create Agent" link request against the page's load: null while loading (wait),
  * true when the viewer may create agents by role or on at least one Computer (`canCreateAgents`,
- * slock #20326), true for an empty server snapshot with legacy role permission, false when the
- * load failed or was refused.
+ * slock #20326), false when empty (no loaded server snapshot), failed, or refused.
  */
 internal fun raftComputersOpenCreateAgentOnLoad(state: ScreenLoadState<SettingsComputersSnapshot>): Boolean? =
     when (state) {
@@ -317,7 +316,7 @@ internal fun raftComputersOpenCreateAgentOnLoad(state: ScreenLoadState<SettingsC
             state.data.canManageServer ||
                 state.data.computers.any { it.canCreateAgents == true } ||
                 (state.data.serverCanAddComputer == null && state.data.canAddComputer)
-        is ScreenLoadState.Empty -> true
+        is ScreenLoadState.Empty,
         is ScreenLoadState.Error,
         is ScreenLoadState.NoPermission -> false
     }
@@ -932,7 +931,18 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
         }
     }
     val createAgentFor = createAgentMachineId
-    val canCreateAgentsByRole = (model as? RaftComputersListModel.Content)?.canManageServer == true
+    val canCreateAgentsByRole =
+        when (model) {
+            is RaftComputersListModel.Content -> model.canManageServer
+            is RaftComputersListModel.Empty -> model.canManageServer
+            else -> false
+        }
+    val canAddComputerForCreateAgent =
+        when (model) {
+            is RaftComputersListModel.Content -> model.canAddComputer
+            is RaftComputersListModel.Empty -> model.canAddComputer
+            else -> false
+        }
     if (createAgentOwner != null && createAgentFor != null) {
         RaftComputerCreateAgentDialog(
             owner = createAgentOwner,
@@ -950,10 +960,15 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
                 usageScope.launch { environment.serverMembersStore.refreshAgents(ServerId(createAgentOwner.serverId), "computer_card_create_agent") }
                 settingsViewModel.dispatch(SharedSettingsIntent.RefreshComputers)
             },
-            onAddComputer = {
-                createAgentMachineId = null
-                settingsViewModel.dispatch(SharedSettingsIntent.ShowAddComputerDialog)
-            },
+            onAddComputer =
+                if (canAddComputerForCreateAgent) {
+                    {
+                        createAgentMachineId = null
+                        settingsViewModel.dispatch(SharedSettingsIntent.ShowAddComputerDialog)
+                    }
+                } else {
+                    null
+                },
             serverPlan = createAgentServerPlan,
             onUpgradeWithAgentName = { agentName ->
                 pager.openRaftUpgradeDialog(
