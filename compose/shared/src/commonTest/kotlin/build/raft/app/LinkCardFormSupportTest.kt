@@ -1213,8 +1213,24 @@ class LinkCardFormSupportTest {
                 forms = mapOf(action.actionId to secretForm),
             )
         val cardWithoutHandle = initialCard.copy(handles = emptyMap())
+        val cardWithoutSealTo = initialCard.copy(sealsTo = emptyMap())
+        val (cardWithSecretNonConfirm, _) =
+            makeLinkCard(
+                action.copy(confirm = false, undoWindowMs = 5000L),
+                handle = "h-2",
+                sealTo = sealA,
+                readAtMillis = now + 5_000L,
+            )
 
-        val missingCases = listOf<AppLinkResult.Card?>(cardWithoutButton, cardWithDisabledButton, cardWithoutHandle, null)
+        val missingCases =
+            listOf<AppLinkResult.Card?>(
+                cardWithoutButton,
+                cardWithDisabledButton,
+                cardWithoutHandle,
+                cardWithoutSealTo,
+                cardWithSecretNonConfirm,
+                null,
+            )
         for (freshCard in missingCases) {
             val toasts = mutableListOf<Pair<String, RaftToastIntent?>>()
             var keptOpen = false
@@ -1314,5 +1330,51 @@ class LinkCardFormSupportTest {
             assertTrue(secrets.isEmpty())
             assertEquals(listOf<Pair<String, RaftToastIntent?>>("seal_stale" to RaftToastIntent.Warning), toasts)
         }
+    }
+
+    @Test
+    fun linkCardFormButtonChangedConfirmationStyleKeepsSealStaleToast() = runTest {
+        val textForm = RaftMessageCardForm(listOf(RaftMessageCardFormField.TextInput("note", "Note", required = true)))
+        val initialAction = RaftLinkCardButtonAction.Execute("save", confirm = true, form = textForm)
+        val switchedAction = RaftLinkCardButtonAction.Execute("save", confirm = false, undoWindowMs = 5000L, form = textForm)
+        val now = 1_000_000L
+        val (initialCard, button) = makeLinkCard(initialAction, handle = "h-1", cardRevision = "cr-1", businessRevision = "br-1", sealTo = null, readAtMillis = now)
+        val (freshCard, _) = makeLinkCard(switchedAction, handle = "h-2", cardRevision = "cr-1", businessRevision = "br-1", sealTo = null, readAtMillis = now + 5_000L)
+        val prep1 = AppLinkPrepared("p-1", "d-1", AppLinkActionDescription("Add note", confirmLabel = "Save", cancelLabel = "Cancel"))
+        val toasts = mutableListOf<Pair<String, RaftToastIntent?>>()
+        val host =
+            ThreadAppLinkCardActionHost(
+                prepare = { _, _ -> AppLinkActionResult.Ok(prep1) },
+                execute = { _, _, _ -> error("must not execute") },
+                executeWithForm = { _, _, _, _, _ -> error("must not execute") },
+                reread = { true },
+                held = { freshCard },
+                nowMillis = { now },
+                toast = { toasts += it to null },
+                toastWithIntent = { text, intent -> toasts += text to intent },
+                viewerKey = "user-1:server-1",
+            )
+        val press =
+            ThreadAppLinkCardPress(
+                card = initialCard,
+                actions = host,
+                scope = this,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh",
+                changedText = "changed",
+                sealStaleText = "seal_stale",
+                stateHintText = { state -> if (state == "refused") "not_carried_out" else null },
+                sealer = { _, _, _ -> error("must not seal") },
+            )
+        assertNotNull(press.button(button, initialAction)).onClick()
+        advanceUntilIdle()
+        assertNotNull(press.confirmation)
+
+        press.confirm(inputs = mapOf("note" to "hello"), secrets = null)
+        advanceUntilIdle()
+
+        assertNull(press.confirmation)
+        assertEquals(listOf<Pair<String, RaftToastIntent?>>("seal_stale" to RaftToastIntent.Warning), toasts)
     }
 }
