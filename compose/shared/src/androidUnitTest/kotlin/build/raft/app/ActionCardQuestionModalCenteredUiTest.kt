@@ -1,20 +1,27 @@
 package build.raft.app
 
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.ActionCardFormValue
 import build.raft.app.data.ActionCardSpecChoiceField
@@ -26,6 +33,7 @@ import build.raft.app.data.ActionCardSpecFormStep
 import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecMsgParam
 import build.raft.app.thread.ACTION_CARD_FORM_PAGE_TURN_SETTLE_MS
+import build.raft.app.thread.ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG
 import build.raft.app.thread.ACTION_CARD_FORM_UNDO_ROW_TAG
 import build.raft.app.thread.QUESTION_CHOICE_PICK_HIGHLIGHT_MS
 import build.raft.app.thread.RaftActionCardFormSheet
@@ -122,6 +130,7 @@ class ActionCardQuestionModalCenteredUiTest {
         onNodeWithText("Answer").assertExists().assertIsEnabled()
     }
 
+    @OptIn(ExperimentalComposeUiApi::class)
     @Test
     fun pendingUndoRendersOnceInCenteredFooterStartAndHidesCancelAndBack() = runRobolectricComposeUiTest {
         val form =
@@ -137,6 +146,8 @@ class ActionCardQuestionModalCenteredUiTest {
         val submitted = mutableListOf<Map<String, ActionCardFormValue>>()
         mainClock.autoAdvance = false
         setContent {
+            val inputModes = LocalInputModeManager.current
+            SideEffect { inputModes.requestInputMode(InputMode.Keyboard) }
             RaftTheme(appearance = RaftAppearance.Light) {
                 var values by remember { mutableStateOf(initialActionCardFormValues(form)) }
                 RaftActionCardFormSheet(
@@ -155,9 +166,10 @@ class ActionCardQuestionModalCenteredUiTest {
         advance(50)
 
         // Page 1 -> auto-advance to Page 2 where Back and Answer appear in the centered footer.
+        onNodeWithTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG).assertDoesNotExist()
         onNodeWithText("Cancel").assertExists()
         onNodeWithText("Next").assertExists()
-        onNodeWithText("Alpha").performClick()
+        onNodeWithText("Alpha").performSemanticsAction(SemanticsActions.OnClick)
         advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
         onNodeWithText("Question 2 of 2").assertExists()
         onNodeWithText("Back").assertExists()
@@ -168,11 +180,12 @@ class ActionCardQuestionModalCenteredUiTest {
         // - Back, Cancel, and Answer are hidden
         // - Undo row sits at the start (left) of the centered dialog footer
         advance(ACTION_CARD_FORM_PAGE_TURN_SETTLE_MS)
-        onNodeWithText("Gamma").performClick()
+        onNodeWithText("Gamma").performSemanticsAction(SemanticsActions.OnClick)
         advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
 
         onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
         onNodeWithText("Submitted").assertExists()
+        onNodeWithTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG).assertDoesNotExist()
         onNodeWithText("Undo").assertExists()
         onNodeWithText("Back").assertDoesNotExist()
         onNodeWithText("Cancel").assertDoesNotExist()
@@ -183,12 +196,13 @@ class ActionCardQuestionModalCenteredUiTest {
         assertTrue(undoBounds.top > onNodeWithText("Delta").getBoundsInRoot().bottom, "Undo row sits in the footer below the options")
         assertEquals(emptyList(), submitted)
 
-        // Undo restores Back and Answer and keeps Gamma selected.
-        onNodeWithText("Undo").performClick()
+        // In the centered dialog's footer, Undo sits at footerStart (not in Submit's place), so tapping
+        // Undo immediately (< 500 ms) undoes right away, restores Back and Answer, and returns focus to Answer.
+        onNodeWithText("Undo").performSemanticsAction(SemanticsActions.OnClick)
         advance(50)
         onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(0)
         onNodeWithText("Back").assertExists().assertIsEnabled()
-        onNodeWithText("Answer").assertExists().assertIsEnabled()
+        onNodeWithText("Answer").assertExists().assertIsEnabled().assertIsFocused()
         onNodeWithText("Gamma").assertIsEnabled().assertIsSelected()
     }
 }

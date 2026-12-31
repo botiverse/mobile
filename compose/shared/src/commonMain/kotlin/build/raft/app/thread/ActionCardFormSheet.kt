@@ -4,12 +4,12 @@ import build.raft.app.resources.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -29,14 +29,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -45,6 +45,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.EmptyRaftAgentStatusResolver
@@ -94,6 +95,7 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftChoiceList
 import build.raft.designsystem.components.RaftChoiceListItem
+import build.raft.designsystem.components.RaftChoiceListRadioRow
 import build.raft.designsystem.components.RaftChoiceListSearch
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
@@ -104,7 +106,9 @@ import build.raft.designsystem.components.RaftMultiChoiceList
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftCombobox
 import build.raft.designsystem.components.RaftComboboxOption
+import build.raft.designsystem.components.LocalRaftDialogSheetCentered
 import build.raft.designsystem.components.RaftDialogSheet
+import build.raft.designsystem.components.LocalRaftDialogSheetCentered
 import build.raft.designsystem.components.RaftDialogSheetSurface
 import build.raft.designsystem.components.RaftField
 import build.raft.designsystem.components.RaftFieldDescription
@@ -112,14 +116,11 @@ import build.raft.designsystem.components.RaftFieldDescriptionPosition
 import build.raft.designsystem.components.RaftFieldError
 import build.raft.designsystem.components.RaftFieldItem
 import build.raft.designsystem.components.RaftListRowGroup
-import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftSwitch
 import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.rememberRaftTextFieldState
 import build.raft.designsystem.components.RaftTextarea
-import build.raft.designsystem.components.raftDialogSheetCentered
 import build.raft.designsystem.text.RaftText
-import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -183,8 +184,13 @@ internal data class ActionCardFormCandidates(
 /** How long after a page turn a press still belongs to the one that turned it (web `PAGE_TURN_SETTLE_MS`). */
 internal const val ACTION_CARD_FORM_PAGE_TURN_SETTLE_MS: Long = 500L
 
+/** How long after Undo replaces Submit in a phone sheet's head a tap still belongs to Submit (web `UNDO_SETTLE_MS`, slock#20362). */
+internal const val ACTION_CARD_FORM_UNDO_SETTLE_MS: Long = 500L
+
 internal const val ACTION_CARD_FORM_UNDO_ROW_TAG: String = "action_card_form_undo_row"
+internal const val ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG: String = "action_card_form_undo_announcement"
 internal const val ACTION_CARD_FORM_DISCARD_DIALOG_TAG: String = "action_card_form_discard_dialog"
+internal const val ACTION_CARD_CHOICE_OTHER_FOOTER_TAG: String = "action_card_choice_other_footer"
 
 private class ActionCardLatestValuesBox(
     var lastComposed: Map<String, ActionCardFormValue>,
@@ -266,10 +272,21 @@ internal fun RaftActionCardFormSheet(
         }
         // Question cards wait 1.5 s with "Submitted · Undo"; closing or going to background flushes immediately.
         val undoable = rememberQuestionUndoableSubmit(draftKey ?: form) { submitNow(it) }
+        var undoShownAtMillis by remember(form, draftKey) { mutableStateOf<Long?>(null) }
+        var focusAfterUndo by remember(form, draftKey) { mutableStateOf(false) }
+        var problemFocusSeq by remember(form, draftKey) { mutableStateOf(0) }
+        var pendingProblemFocus by remember(form, draftKey) { mutableStateOf<Pair<Int, String>?>(null) }
+        val commitFocusRequester = remember(form, draftKey) { FocusRequester() }
         LaunchedEffect(undoable, canSubmit, question) {
-            if (!canSubmit || !question) undoable.undo()
+            if (!canSubmit || !question) {
+                undoShownAtMillis = null
+                undoable.undo()
+            }
         }
         val waiting = question && undoable.waiting && canSubmit
+        LaunchedEffect(waiting) {
+            if (!waiting) undoShownAtMillis = null
+        }
         val busy = submitting || waiting
         val dirty =
             remember(knownFields, effectiveValues, initialValues) {
@@ -302,10 +319,27 @@ internal fun RaftActionCardFormSheet(
                 LinkedHashMap<String, Pair<FocusRequester, BringIntoViewRequester>>()
             }
         val startSubmit: (Map<String, ActionCardFormValue>) -> Unit = { submitted ->
-            if (question) undoable.start(submitted) else submitNow(submitted)
+            focusAfterUndo = false
+            pendingProblemFocus = null
+            if (question) {
+                undoShownAtMillis = nowMillis()
+                undoable.start(submitted)
+            } else {
+                submitNow(submitted)
+            }
         }
         val commitNow: (Map<String, ActionCardFormValue>) -> Unit = { currentValues ->
-            if (!busy && canSubmit) state.commit(currentValues, submitting = busy, onSubmit = startSubmit)
+            if (!busy && canSubmit) {
+                state.commit(
+                    values = currentValues,
+                    submitting = busy,
+                    onSubmit = startSubmit,
+                    onProblemField = { fieldName ->
+                        problemFocusSeq += 1
+                        pendingProblemFocus = problemFocusSeq to fieldName
+                    },
+                )
+            }
         }
         val advanceFrom: (String) -> Unit = { fieldName ->
             val names = state.pageFields.map { it.name }
@@ -383,13 +417,21 @@ internal fun RaftActionCardFormSheet(
             } else {
                 state.commitLabel(effectiveValues, locale, nextLabel)
             }
-        val windowWidthPx = LocalWindowInfo.current.containerSize.width
-        val centered =
-            if (windowWidthPx > 0) {
-                raftDialogSheetCentered(with(LocalDensity.current) { windowWidthPx.toDp() })
-            } else {
-                RaftTheme.scale == RaftScale.Wide
+        val handleUndo: (inPhoneHeader: Boolean) -> Unit = { inPhoneHeader ->
+            val shownAt = undoShownAtMillis
+            // Drawn in a phone sheet's head in the submit button's place: ignore a tap within
+            // UNDO_SETTLE_MS meant for Submit (web QuestionSubmittedUndo, slock#20362).
+            val guarded =
+                inPhoneHeader &&
+                    !tapSubmits &&
+                    shownAt != null &&
+                    nowMillis() - shownAt < ACTION_CARD_FORM_UNDO_SETTLE_MS
+            if (!guarded) {
+                undoShownAtMillis = null
+                undoable.undo()
+                focusAfterUndo = true
             }
+        }
         RaftDialogSheet(
             onDismissRequest = requestClose,
             title = form.title.render(locale),
@@ -418,38 +460,88 @@ internal fun RaftActionCardFormSheet(
                 if (waiting) {
                     {
                         ActionCardQuestionSubmittedUndoContent(
-                            onUndo = { undoable.undo() },
+                            onUndo = { handleUndo(false) },
                         )
                     }
                 } else {
                     null
                 },
+            headerEnd =
+                if (waiting) {
+                    {
+                        ActionCardQuestionSubmittedUndoContent(
+                            onUndo = { handleUndo(true) },
+                            inPhoneHeader = true,
+                        )
+                    }
+                } else {
+                    null
+                },
+            commitFocusRequester = commitFocusRequester,
             cancelVisible = !waiting,
         ) {
-            ActionCardFormBody(
-                form = form,
-                values = effectiveValues,
-                onFieldValueChange = onFieldValueChange,
-                state = state,
-                enabled = !busy && canSubmit,
-                candidates = candidates,
-                formError = formError,
-                locale = locale,
-                agentStatusResolver = agentStatusResolver,
-                issuesTraceId = fieldErrorsTraceId,
-                formErrorTraceId = formErrorTraceId,
-                onFieldEnter = onFieldEnter,
-                onChoicePicked = onChoicePicked,
-                onOtherSelected = if (question) ({ cancelAdvance() }) else null,
-                fieldTargets = fieldTargets,
-                applyImePadding = !(waiting && !centered),
-            )
-            if (waiting && !centered) {
-                RaftSeparator()
-                ActionCardQuestionSubmittedUndoBar(
-                    onUndo = { undoable.undo() },
-                    modifier = Modifier.imePadding(),
+            // Run inside RaftDialogSheet's BoxWithConstraints subcomposition and wait one frame
+            // so the remounted commit button or re-enabled chosen radio row is attached before focusing.
+            LaunchedEffect(focusAfterUndo, waiting, commitLabel) {
+                if (focusAfterUndo && !waiting) {
+                    withFrameNanos {}
+                    if (commitLabel != null) {
+                        runCatching { commitFocusRequester.requestFocus() }
+                    } else {
+                        state.pageFields.lastOrNull()?.name?.let { fieldTargets[it]?.first }?.let {
+                            runCatching { it.requestFocus() }
+                        }
+                    }
+                    focusAfterUndo = false
+                }
+            }
+            // Focus the first pending/invalid field after failed Next/Submit (web `focusFirstProblem`, slock#20347).
+            LaunchedEffect(pendingProblemFocus) {
+                val target = pendingProblemFocus ?: return@LaunchedEffect
+                withFrameNanos {}
+                fieldTargets[target.second]?.let { (focusRequester, bringIntoView) ->
+                    runCatching { bringIntoView.bringIntoView() }
+                    runCatching { focusRequester.requestFocus() }
+                }
+                if (pendingProblemFocus == target) pendingProblemFocus = null
+            }
+            Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                ActionCardFormBody(
+                    form = form,
+                    values = effectiveValues,
+                    onFieldValueChange = onFieldValueChange,
+                    state = state,
+                    enabled = !busy && canSubmit,
+                    candidates = candidates,
+                    formError = formError,
+                    locale = locale,
+                    agentStatusResolver = agentStatusResolver,
+                    issuesTraceId = fieldErrorsTraceId,
+                    formErrorTraceId = formErrorTraceId,
+                    onFieldEnter = onFieldEnter,
+                    onChoicePicked = onChoicePicked,
+                    onOtherSelected = if (question) ({ cancelAdvance() }) else null,
+                    fieldTargets = fieldTargets,
+                    modifier = Modifier.fillMaxWidth(),
                 )
+                if (question && LocalRaftDialogSheetCentered.current == false) {
+                    val submittedText = stringResource(Res.string.action_card_question_submitted)
+                    // Always mounted while the phone sheet is open (web QuestionSubmitStatus,
+                    // raft-design #1753): 1dp (never 0dp, which Compose SemanticsOwner drops from
+                    // the Android accessibility tree) overlaid at TopStart so it adds zero height
+                    // and stays in the viewport when the form scrolls, announcing "Submitted" only
+                    // while `waiting` without altering the Undo button's spoken label.
+                    Box(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .size(1.dp)
+                            .testTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG)
+                            .semantics {
+                                liveRegion = LiveRegionMode.Polite
+                                if (waiting) contentDescription = submittedText
+                            },
+                    )
+                }
             }
         }
         if (confirmDiscard) {
@@ -464,43 +556,61 @@ internal fun RaftActionCardFormSheet(
     }
 }
 
-/** "Submitted" + outline "Undo" inline row shared by the centred footer's start slot and the phone sheet's bottom bar (web `QuestionSubmittedUndo`, slock #17654). */
+/**
+ * Undo controls while a question answer waits for [QUESTION_SUBMIT_UNDO_MS] (web
+ * `QuestionSubmittedUndo`, raft-design #1753, slock #17654 / #20362):
+ * - Centred footer (`inPhoneHeader = false`): "Submitted" + outline "Undo" in one polite live region.
+ * - Phone sheet head (`inPhoneHeader = true`): only the compact "Undo" button (no visible
+ *   "Submitted" text so the title keeps its space); the always-mounted 1dp polite live-region node
+ *   in [RaftActionCardFormSheet] announces "Submitted" for screen readers without altering the
+ *   button's spoken label.
+ */
 @Composable
 private fun ActionCardQuestionSubmittedUndoContent(
     onUndo: () -> Unit,
     modifier: Modifier = Modifier,
+    inPhoneHeader: Boolean = false,
 ) {
-    Row(
-        modifier =
-            modifier
-                .testTag(ACTION_CARD_FORM_UNDO_ROW_TAG)
-                .semantics { liveRegion = LiveRegionMode.Polite },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        RaftText(
-            stringResource(Res.string.action_card_question_submitted),
-            style = RaftTheme.typography.callout,
-            color = RaftTheme.colors.foregroundMuted,
-        )
-        RaftButton(
-            size = RaftButtonSize.Compact,
-            text = stringResource(Res.string.action_card_question_undo),
-            onClick = onUndo,
-        )
+    val undoText = stringResource(Res.string.action_card_question_undo)
+    if (inPhoneHeader) {
+        Row(
+            modifier = modifier.testTag(ACTION_CARD_FORM_UNDO_ROW_TAG),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RaftButton(
+                size = RaftButtonSize.Compact,
+                text = undoText,
+                onClick = onUndo,
+                widenTouchTarget = true,
+            )
+        }
+    } else {
+        val submittedText = stringResource(Res.string.action_card_question_submitted)
+        Row(
+            modifier =
+                modifier
+                    .testTag(ACTION_CARD_FORM_UNDO_ROW_TAG)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RaftText(
+                submittedText,
+                modifier = Modifier.weight(1f, fill = false),
+                style = RaftTheme.typography.callout,
+                color = RaftTheme.colors.foregroundMuted,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+            RaftButton(
+                size = RaftButtonSize.Compact,
+                text = undoText,
+                onClick = onUndo,
+                widenTouchTarget = false,
+            )
+        }
     }
-}
-
-/** "Submitted" + outline "Undo" bar at the bottom of a phone `question:ask` modal sheet while its 1.5 s Undo wait runs. */
-@Composable
-private fun ActionCardQuestionSubmittedUndoBar(
-    onUndo: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    ActionCardQuestionSubmittedUndoContent(
-        onUndo = onUndo,
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-    )
 }
 
 /** Closing a dirty form without a kept draft confirms discard first (web `ActionCardFormSheet` discard dialog). */
@@ -580,6 +690,7 @@ internal fun RaftActionCardFormSheetSurfaceForFixture(
             issuesTraceId = fieldErrorsTraceId,
             formErrorTraceId = formErrorTraceId,
             onFieldEnter = {},
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
         )
     }
 }
@@ -662,7 +773,12 @@ internal class ActionCardFormSheetState(
      * page-turn settle window; while a required Choice of this page is unanswered, what it lacks
      * shows under it together with any other client issues on this page (web `handleSubmit`).
      */
-    fun commit(values: Map<String, ActionCardFormValue>, submitting: Boolean, onSubmit: (Map<String, ActionCardFormValue>) -> Unit) {
+    fun commit(
+        values: Map<String, ActionCardFormValue>,
+        submitting: Boolean,
+        onProblemField: ((String) -> Unit)? = null,
+        onSubmit: (Map<String, ActionCardFormValue>) -> Unit,
+    ) {
         if (submitting || justTurned()) return
         if (pending(values)) {
             triedPages = triedPages + page
@@ -672,18 +788,38 @@ internal class ActionCardFormSheetState(
                 checkActionCardFormValues(form.copy(fields = pageFields), values)
                     .filter { it.field == null || it.field !in choices }
             clientIssues = clientIssues.filter { it.field == null || it.field !in names } + others
+            val otherIssueFields = others.mapNotNullTo(HashSet()) { it.field }
+            val firstProblem =
+                pageFields.firstOrNull { field ->
+                    (field is ActionCardSpecChoiceField &&
+                        field.required == true &&
+                        actionCardChoicePending((values[field.name] as? ActionCardFormValue.Choice) ?: ActionCardFormValue.Choice(emptyList())) != null) ||
+                        field.name in otherIssueFields
+                }?.name
+            if (firstProblem != null) onProblemField?.invoke(firstProblem)
             return
         }
         if (!lastPage) {
             val names = pageFields.mapTo(HashSet()) { it.name }
             val pageIssues = checkActionCardFormValues(form.copy(fields = pageFields), values)
             clientIssues = clientIssues.filter { it.field == null || it.field !in names } + pageIssues
-            if (pageIssues.isEmpty()) turnPage(page + 1)
+            if (pageIssues.isEmpty()) {
+                turnPage(page + 1)
+            } else {
+                val issueFields = pageIssues.mapNotNullTo(HashSet()) { it.field }
+                pageFields.firstOrNull { it.name in issueFields }?.name?.let { onProblemField?.invoke(it) }
+            }
             return
         }
         val issues = checkActionCardFormValues(form, values)
         clientIssues = issues
-        if (issues.isEmpty()) onSubmit(values) else showPageOfIssue(issues)
+        if (issues.isEmpty()) {
+            onSubmit(values)
+        } else {
+            showPageOfIssue(issues)
+            val issueFields = issues.mapNotNullTo(HashSet()) { it.field }
+            pageFields.firstOrNull { it.name in issueFields }?.name?.let { onProblemField?.invoke(it) }
+        }
     }
 
     /** The issue shown under [name]: the client's, else the server's until the field is edited. */
@@ -722,7 +858,7 @@ private fun rememberActionCardFormSheetState(
 }
 
 @Composable
-private fun ColumnScope.ActionCardFormBody(
+private fun ActionCardFormBody(
     form: ActionCardSpecForm,
     values: Map<String, ActionCardFormValue>,
     onFieldValueChange: (String, ActionCardFormValue) -> Unit,
@@ -735,6 +871,7 @@ private fun ColumnScope.ActionCardFormBody(
     issuesTraceId: String?,
     formErrorTraceId: String?,
     onFieldEnter: (String) -> Unit,
+    modifier: Modifier = Modifier,
     onChoicePicked: ((String) -> Unit)? = null,
     onOtherSelected: (() -> Unit)? = null,
     fieldTargets: MutableMap<String, Pair<FocusRequester, BringIntoViewRequester>>? = null,
@@ -744,9 +881,7 @@ private fun ColumnScope.ActionCardFormBody(
     // A page turn starts at the top of the new page.
     LaunchedEffect(state.page) { scroll.scrollTo(0) }
     Column(
-        Modifier
-            .fillMaxWidth()
-            .weight(1f, fill = false)
+        modifier
             .then(if (applyImePadding) Modifier.imePadding() else Modifier)
             .verticalScroll(scroll)
             .padding(16.dp),
@@ -984,8 +1119,25 @@ internal fun ActionCardChoiceField(
     val invalid = error != null && enabled
     val label = field.label.render(locale)
     val firstFocusModifier = if (firstControlFocusRequester != null) Modifier.focusRequester(firstControlFocusRequester) else Modifier
+    // More than fit on a card (>4 options): the single-choice list scrolls and can be searched,
+    // so Other… stays pinned in the list's footer under a hairline seam (web `otherInFooter`, slock#20347).
+    val otherInFooter = other != null && !field.multiple && field.options.size > QUESTION_BUTTON_ROW_MAX_OPTIONS
+    val otherFooterItem =
+        remember(other, otherLabel, locale, otherInFooter) {
+            if (!otherInFooter || other == null) {
+                null
+            } else {
+                val otherDesc = other.description?.render(locale)?.takeIf { it.isNotBlank() }
+                RaftChoiceListItem(
+                    value = ACTION_CARD_CHOICE_RESERVED_VALUE,
+                    label = otherLabel.orEmpty(),
+                    descriptions = if (otherDesc != null) listOf(AnnotatedString(otherDesc)) else emptyList(),
+                    wrapLabel = true,
+                )
+            }
+        }
     val items =
-        remember(field.options, other, otherLabel, locale) {
+        remember(field.options, other, otherLabel, locale, otherInFooter) {
             buildList {
                 field.options.forEach { option ->
                     val optionDesc = option.description?.render(locale)?.takeIf { it.isNotBlank() }
@@ -998,7 +1150,7 @@ internal fun ActionCardChoiceField(
                         ),
                     )
                 }
-                if (other != null) {
+                if (other != null && !otherInFooter) {
                     val otherDesc = other.description?.render(locale)?.takeIf { it.isNotBlank() }
                     add(
                         RaftChoiceListItem(
@@ -1088,7 +1240,12 @@ internal fun ActionCardChoiceField(
                     invalid = invalid,
                 )
             } else {
-                val selectedValue = if (otherChosen) ACTION_CARD_CHOICE_RESERVED_VALUE else value.selected.firstOrNull()
+                val selectedValue =
+                    when {
+                        otherInFooter && otherChosen -> null
+                        otherChosen -> ACTION_CARD_CHOICE_RESERVED_VALUE
+                        else -> value.selected.firstOrNull()
+                    }
                 RaftChoiceList(
                     items = items,
                     value = selectedValue,
@@ -1103,7 +1260,6 @@ internal fun ActionCardChoiceField(
                     clearSearchLabel = clearSearchLabel,
                     noMatchLabel = noMatchLabel,
                     emptyLabel = "",
-                    modifier = firstFocusModifier,
                     enabled = enabled,
                     onItemClick = { tappedValue ->
                         if (tappedValue == ACTION_CARD_CHOICE_RESERVED_VALUE) {
@@ -1114,6 +1270,26 @@ internal fun ActionCardChoiceField(
                         }
                     },
                     invalid = invalid,
+                    listFocusRequester = if (otherInFooter && otherChosen) null else firstControlFocusRequester,
+                    footer =
+                        otherFooterItem?.let { footerItem ->
+                            {
+                                RaftChoiceListRadioRow(
+                                    item = footerItem,
+                                    selected = otherChosen,
+                                    enabled = enabled,
+                                    onClick = {
+                                        if (!otherChosen) {
+                                            onValueChange(ActionCardFormValue.Choice(emptyList(), value.other ?: otherDraft))
+                                        }
+                                        focusOther = true
+                                        onOtherSelected?.invoke()
+                                    },
+                                    modifier = Modifier.testTag(ACTION_CARD_CHOICE_OTHER_FOOTER_TAG),
+                                    focusRequester = if (otherChosen) firstControlFocusRequester else null,
+                                )
+                            }
+                        },
                 )
             }
             if (other != null && value.other != null) {

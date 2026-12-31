@@ -33,6 +33,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -88,6 +90,11 @@ import build.raft.designsystem.tokens.RaftStroke
  *   closing (raft-ui `DialogSheetBack`), with no × beside it (raft-ui dialog.md, stdrc 2026-10-22: the
  *   sheet is a stack of steps and Back undoes one, as on a pushed page; people go back to the first
  *   step and close it with ×).
+ * - [headerEnd]: optional content placed at the end of the 56dp phone header only when
+ *   [commitLabel] is null (for example, a question card's phone-header Undo button while waiting
+ *   to submit, raft-design #1753 / slock #20362).
+ * - [commitFocusRequester]: optional [FocusRequester] attached to the header's commit button when
+ *   [commitLabel] is non-null.
  */
 @Composable
 fun RaftDialogSheetSurface(
@@ -106,8 +113,10 @@ fun RaftDialogSheetSurface(
     backLabel: String = "",
     footerLink: RaftDialogSheetLink? = null,
     bottomInset: Dp = 0.dp,
+    headerEnd: (@Composable RowScope.() -> Unit)? = null,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
-) = RaftDialogSheetSurfaceImpl(title, commitLabel, onCommit, onClose, modifier, commitEnabled, commitLoading, commitVariant, commitIcon, closeLabel, closeEnabled, clearNavigationBar = false, bottomInset = bottomInset, onBack = onBack, backLabel = backLabel, footerLink = footerLink, content = content)
+) = RaftDialogSheetSurfaceImpl(title, commitLabel, onCommit, onClose, modifier, commitEnabled, commitLoading, commitVariant, commitIcon, closeLabel, closeEnabled, clearNavigationBar = false, bottomInset = bottomInset, onBack = onBack, backLabel = backLabel, footerLink = footerLink, headerEnd = headerEnd, commitFocusRequester = commitFocusRequester, content = content)
 
 /** Test tag on the labeled "or" [RaftSeparator] above a phone sheet's `footerLink` navigation row. */
 const val RaftDialogSheetFooterLinkOrTag = "sheet-footer-link-or"
@@ -158,6 +167,8 @@ private fun RaftDialogSheetSurfaceImpl(
     onBack: (() -> Unit)?,
     backLabel: String,
     footerLink: RaftDialogSheetLink?,
+    headerEnd: (@Composable RowScope.() -> Unit)? = null,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -199,6 +210,7 @@ private fun RaftDialogSheetSurfaceImpl(
                         RaftButton(
                             text = commitLabel,
                             onClick = onCommit,
+                            modifier = commitFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier,
                             variant = commitVariant,
                             size = RaftButtonSize.Md,
                             enabled = commitEnabled,
@@ -207,6 +219,8 @@ private fun RaftDialogSheetSurfaceImpl(
                             // The 32dp commit takes a finger's 44dp (Lagoon on #4161; the old footer was 44).
                             widenTouchTarget = true,
                         )
+                    } else if (headerEnd != null) {
+                        headerEnd()
                     }
                 }
             }
@@ -409,7 +423,11 @@ internal fun raftDialogSheetWindowProperties(centered: Boolean): RaftWindowDialo
  *
  * Either way × (and Cancel) and Back call [onDismissRequest]; a tap on the scrim does not, so a
  * stray tap loses nothing. [closeEnabled] false disables × and Cancel while the commit is in
- * flight (web `closeDisabled`); the caller's [onDismissRequest] should ignore Back then too. Use it for a dialog with several fields, a long list or steps; a
+ * flight (web `closeDisabled`); the caller's [onDismissRequest] should ignore Back then too.
+ * [headerEnd] renders only on a phone (`RaftDialogSheetSurface`) and only when [commitLabel] is
+ * null; it is ignored in the centred dialog (use [footerStart] there). [commitFocusRequester]
+ * attaches to the commit button in whichever layout is shown (phone head or centred footer).
+ * Use it for a dialog with several fields, a long list or steps; a
  * decision, a single input or content that is only read stays [RaftDialog].
  */
 @Composable
@@ -432,6 +450,8 @@ fun RaftDialogSheet(
     cancelVisible: Boolean = true,
     footerLink: RaftDialogSheetLink? = null,
     centeredMaxHeight: Dp = RaftDialogSheetDefaults.CenteredMaxHeight,
+    headerEnd: (@Composable RowScope.() -> Unit)? = null,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val hostWindowWidthPx = LocalWindowInfo.current.containerSize.width
@@ -474,6 +494,7 @@ fun RaftDialogSheet(
                         cancelVisible = cancelVisible,
                         footerLink = footerLink,
                         maxHeight = centeredMaxHeight,
+                        commitFocusRequester = commitFocusRequester,
                         content = content,
                     )
                 }
@@ -494,6 +515,8 @@ fun RaftDialogSheet(
                     backLabel = backLabel,
                     drawSyncedScrim = !dialogProperties.drawScrim,
                     footerLink = footerLink,
+                    headerEnd = headerEnd,
+                    commitFocusRequester = commitFocusRequester,
                     content = content,
                 )
             }
@@ -518,6 +541,8 @@ private fun RaftDialogSheetBottom(
     backLabel: String,
     drawSyncedScrim: Boolean,
     footerLink: RaftDialogSheetLink?,
+    headerEnd: (@Composable RowScope.() -> Unit)? = null,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val reducedMotion = rememberRaftReducedMotion()
@@ -574,6 +599,8 @@ private fun RaftDialogSheetBottom(
                 onBack = onBack,
                 backLabel = backLabel,
                 footerLink = footerLink,
+                headerEnd = headerEnd,
+                commitFocusRequester = commitFocusRequester,
                 content = content,
             )
         }
@@ -599,6 +626,8 @@ private fun RaftDialogSheetBottom(
  *   a question card's answer waits for Undo; the header's × still closes.
  * - [footerLink]: the web's `DialogSheetFooterLink`, a muted callout link at the footer's start
  *   (after [footerStart] when there are both).
+ * - [commitFocusRequester]: optional [FocusRequester] attached to the footer's commit button when
+ *   [commitLabel] is non-null.
  */
 @Composable
 fun RaftDialogSheetCenteredSurface(
@@ -620,6 +649,7 @@ fun RaftDialogSheetCenteredSurface(
     cancelVisible: Boolean = true,
     footerLink: RaftDialogSheetLink? = null,
     maxHeight: Dp = RaftDialogSheetDefaults.CenteredMaxHeight,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -669,6 +699,7 @@ fun RaftDialogSheetCenteredSurface(
                     RaftButton(
                         text = commitLabel,
                         onClick = onCommit,
+                        modifier = commitFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier,
                         variant = commitVariant,
                         size = RaftButtonSize.Lg,
                         enabled = commitEnabled,

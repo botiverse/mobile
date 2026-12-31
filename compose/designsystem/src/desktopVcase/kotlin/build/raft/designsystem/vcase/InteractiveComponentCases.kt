@@ -997,9 +997,9 @@ fun DialogSheetCenteredFooter() {
 
 /**
  * [RaftDialogSheetSurface]: a dialog with a long list on a phone (raft-ui Dialog "On a
- * phone", 2026-10-21): × at the start, the title, the pink commit button at the end of a
- * 56dp head with a seam, no footer; the list fills the rest. The window gives it 90% of
- * its height; the fixture gives it a height.
+ * phone", 2026-10-21): × at the start, the title, the pink commit button (or `headerEnd`
+ * when `commitLabel == null`, e.g. Undo) at the end of a 56dp head with a seam, no footer;
+ * the list fills the rest. The window gives it 90% of its height; the fixture gives it a height.
  */
 @VCase("ds.dialog-sheet.gallery")
 @Composable
@@ -1044,19 +1044,43 @@ fun DialogSheetGallery() {
                 ) {}
             }
         }
-        Column(Modifier.width(358.dp)) {
-            Caption("Commit running (loading), × disabled", Modifier.padding(bottom = 12.dp))
-            // The spinner holds its first step, as every captured spinner does.
-            CompositionLocalProvider(LocalRaftSpinnerStillStep provides 0) {
+        Row(horizontalArrangement = Arrangement.spacedBy(32.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.width(358.dp)) {
+                Caption("Commit running (loading), × disabled", Modifier.padding(bottom = 12.dp))
+                // The spinner holds its first step, as every captured spinner does.
+                CompositionLocalProvider(LocalRaftSpinnerStillStep provides 0) {
+                    RaftDialogSheetSurface(
+                        title = "Change avatar",
+                        commitLabel = "Save",
+                        onCommit = {},
+                        onClose = {},
+                        commitLoading = true,
+                        closeEnabled = false,
+                        modifier = Modifier.height(320.dp),
+                    ) {}
+                }
+            }
+            Column(Modifier.width(358.dp)) {
+                Caption("Header end (commitLabel = null, e.g. Undo)", Modifier.padding(bottom = 12.dp))
                 RaftDialogSheetSurface(
-                    title = "Change avatar",
-                    commitLabel = "Save",
+                    title = "Choose a deployment window",
+                    commitLabel = null,
                     onCommit = {},
                     onClose = {},
-                    commitLoading = true,
-                    closeEnabled = false,
+                    headerEnd = {
+                        RaftButton(
+                            text = "Undo",
+                            onClick = {},
+                            size = RaftButtonSize.Compact,
+                            widenTouchTarget = true,
+                        )
+                    },
                     modifier = Modifier.height(320.dp),
-                ) {}
+                ) {
+                    listOf("Tuesday 10:00", "Wednesday 15:00", "Thursday 10:00").forEach { name ->
+                        RaftText(name, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = RaftTheme.typography.callout)
+                    }
+                }
             }
         }
     }
