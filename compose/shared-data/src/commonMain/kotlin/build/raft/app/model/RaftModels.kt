@@ -704,6 +704,11 @@ data class MemberProfile(
     val membershipStatus: String? = null,
     val agentDeletedAt: String? = null,
     /**
+     * `GET /api/servers/:id/agents` `computerHidden` (slock #20326): true when the agent runs on a
+     * limited Computer this viewer may not see (`machineId` is null). Never read as "no computer".
+     */
+    val agentComputerHidden: Boolean = false,
+    /**
      * External agents only: `lastSeenAt` from `GET /agents` — when the agent's
      * credential was last used (ISO-8601). Presence is derived from it:
      * online while `now - lastSeenAt < 120s` (web `EXTERNAL_AGENT_ONLINE_WINDOW_MS`),

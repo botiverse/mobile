@@ -1673,6 +1673,8 @@ internal fun MembersDetailContent(
         )
     }
     val serverMoveMachineId = detail?.summary?.machineId ?: member.membersComputerId
+    val serverMoveComputerHidden = detail?.summary?.computerHidden == true || member.agentComputerHidden
+    val serverMoveOnComputer = !serverMoveMachineId.isNullOrBlank() || serverMoveComputerHidden
     val rowMoving =
         member.agentMoving ||
             detail?.summary?.moving == true ||
@@ -1687,7 +1689,7 @@ internal fun MembersDetailContent(
             !isExternalAgent &&
             !isBoundedPublicProjection &&
             !managedByApp &&
-            !serverMoveMachineId.isNullOrBlank() &&
+            serverMoveOnComputer &&
             serverMoveDataSource != null
     val serverMoveWatch =
         rememberAgentServerMoveState(
@@ -1715,7 +1717,8 @@ internal fun MembersDetailContent(
             val agentNotTakenEntries =
                 if (
                     member.kind == MemberKind.Agent &&
-                    presentation.computerAllowedUsersEnabled &&
+                    (presentation.computerAllowedUsersEnabled ||
+                        detail?.summary?.notTakenBy?.any { it.reason == build.raft.app.data.ComputerNotTakenReason.NotAutomatic } == true) &&
                     membersAgentAwaitsComputer(
                         machineId = detail?.summary?.machineId ?: member.membersComputerId,
                         deleted = deleted || member.agentDeletedAt?.isNotBlank() == true,
@@ -1723,6 +1726,7 @@ internal fun MembersDetailContent(
                         runtime = detail?.summary?.runtime,
                         managedByApp = managedByApp,
                         isBoundedPublicProjection = isBoundedPublicProjection,
+                        computerHidden = serverMoveComputerHidden,
                     )
                 ) {
                     detail?.summary?.notTakenBy.orEmpty()

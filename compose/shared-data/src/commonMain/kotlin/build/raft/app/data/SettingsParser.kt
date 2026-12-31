@@ -596,6 +596,7 @@ private data class WireSettingsComputersResponse(
     val machines: List<WireSettingsComputer>,
     val latestDaemonVersion: String? = null,
     val latestComputerVersion: String? = null,
+    val canAddComputer: Boolean? = null,
 )
 
 @Serializable
@@ -615,6 +616,8 @@ private data class WireSettingsComputer(
     val attention: JsonElement? = null,
     val readiness: JsonElement? = null,
     val allowedUserIds: List<String>? = null,
+    val placementEditor: String? = null,
+    val canCreateAgents: Boolean? = null,
 )
 
 fun parseSharedSettingsComputers(bodyText: String): SettingsComputersSnapshot? = runCatching {
@@ -623,7 +626,8 @@ fun parseSharedSettingsComputers(bodyText: String): SettingsComputersSnapshot? =
         computers = response.machines
             .map { it.toSettingsComputerSnapshot() }
             .filter { it.id.isNotBlank() || it.name.isNotBlank() },
-        canAddComputer = false,
+        canAddComputer = response.canAddComputer ?: false,
+        serverCanAddComputer = response.canAddComputer,
         latestDaemonVersion = response.latestDaemonVersion,
         latestComputerVersion = response.latestComputerVersion,
     )
@@ -652,6 +656,8 @@ private fun WireSettingsComputer.toSettingsComputerSnapshot(): SettingsComputerS
         attention = parsedAttention,
         readiness = parsedReadiness,
         allowedUserIds = allowedUserIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
+        placementEditor = normalizePlacementEditor(placementEditor),
+        canCreateAgents = canCreateAgents,
     )
 }
 

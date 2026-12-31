@@ -51,8 +51,10 @@ internal fun membersAgentAwaitsComputer(
     runtime: String?,
     managedByApp: Boolean,
     isBoundedPublicProjection: Boolean,
+    computerHidden: Boolean = false,
 ): Boolean =
     machineId.isNullOrBlank() &&
+        !computerHidden &&
         !deleted &&
         !isExternalAgent &&
         !isExternalAgentRuntime(runtime) &&
@@ -71,6 +73,7 @@ internal class AgentNotTakenCopy(
     val creatorYou: (computer: String) -> String,
     val creatorUnknown: (computer: String) -> String,
     val noCreator: (computer: String) -> String,
+    val notAutomatic: (computer: String) -> String = { c -> "$c doesn't take agents by itself." },
     val youCanAddSelf: String,
     val youCanAddOther: (creator: String) -> String,
     val askToAddSelf: (ask: String) -> String,
@@ -90,6 +93,7 @@ internal fun formatAgentNotTakenEntryParts(
     canEditMachines: Boolean,
     resolveName: (ComputerPlacementPerson) -> String,
     copy: AgentNotTakenCopy,
+    canMoveNotAutomatic: Boolean? = null,
 ): Pair<String, String> {
     val creator = entry.creator
     val ask = entry.ask
@@ -100,6 +104,11 @@ internal fun formatAgentNotTakenEntryParts(
     val viewerCanAdd = canEditMachines || viewerIsAsk
     // Moving it there takes being on the list, which an owner/admin may not be; whom it is attached by always is.
     val viewerCanMove = viewerIsAsk || (ask == null && canEditMachines)
+
+    if (entry.reason == ComputerNotTakenReason.NotAutomatic) {
+        val showMove = canMoveNotAutomatic ?: viewerCanMove
+        return copy.notAutomatic(computerPlaceholder) to if (showMove) copy.youCanMove else ""
+    }
 
     val why =
         when {
@@ -131,6 +140,7 @@ private fun rememberAgentNotTakenCopy(): AgentNotTakenCopy {
     val creatorYou = stringResource(Res.string.agent_not_taken_creator_you, "\u0001")
     val creatorUnknown = stringResource(Res.string.agent_not_taken_creator_unknown, "\u0001")
     val noCreator = stringResource(Res.string.agent_not_taken_no_creator, "\u0001")
+    val notAutomatic = stringResource(Res.string.agent_not_taken_not_automatic, "\u0001")
     val youCanAddSelf = stringResource(Res.string.agent_not_taken_you_can_add_self)
     val youCanAddOther = stringResource(Res.string.agent_not_taken_you_can_add_other, "\u0001")
     val askToAddSelf = stringResource(Res.string.agent_not_taken_ask_to_add_self, "\u0001")
@@ -145,6 +155,7 @@ private fun rememberAgentNotTakenCopy(): AgentNotTakenCopy {
         creatorYou,
         creatorUnknown,
         noCreator,
+        notAutomatic,
         youCanAddSelf,
         youCanAddOther,
         askToAddSelf,
@@ -160,6 +171,7 @@ private fun rememberAgentNotTakenCopy(): AgentNotTakenCopy {
             creatorYou = { c -> creatorYou.replace("\u0001", c) },
             creatorUnknown = { c -> creatorUnknown.replace("\u0001", c) },
             noCreator = { c -> noCreator.replace("\u0001", c) },
+            notAutomatic = { c -> notAutomatic.replace("\u0001", c) },
             youCanAddSelf = youCanAddSelf,
             youCanAddOther = { p -> youCanAddOther.replace("\u0001", p) },
             askToAddSelf = { a -> askToAddSelf.replace("\u0001", a) },
@@ -230,8 +242,10 @@ internal fun MembersAgentNotTakenNotice(
                             } else {
                                 append(whyTemplate)
                             }
-                            append(" ")
-                            append(nextSentence)
+                            if (nextSentence.isNotBlank()) {
+                                append(" ")
+                                append(nextSentence)
+                            }
                         }
                     RaftText(
                         text = line,

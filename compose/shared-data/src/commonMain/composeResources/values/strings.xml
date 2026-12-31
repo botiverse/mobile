@@ -6147,6 +6147,7 @@
     <string name="settings_computers_worker_runtimes_change_by_owner">@%1$s, this Computer’s owner, or a server owner or admin can change this.</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">This Computer is Public: any member of this server can change this.</string>
     <string name="settings_computers_worker_runtimes_change_by_connector">This Computer has no owner: whoever attached it, or a server owner or admin, can change this.</string>
+    <string name="settings_computers_worker_runtimes_change_by_list">Whoever can put agents on this Computer can change this.</string>
     <string name="settings_computers_worker_runtimes_save_failed">Couldn’t change %1$s for Workers. Try again.</string>
     <string name="settings_computers_handover_button">Hand over</string>
     <string name="settings_computers_handover_dialog_title">Hand over this Computer</string>
@@ -8471,6 +8472,7 @@
     <string name="agent_not_taken_creator_you">%1$s doesn't take it: you created it and aren't on that Computer's list.</string>
     <string name="agent_not_taken_creator_unknown">%1$s doesn't take it: its creator isn't on that Computer's list.</string>
     <string name="agent_not_taken_no_creator">%1$s doesn't take it: no person created it.</string>
+    <string name="agent_not_taken_not_automatic">%1$s doesn't take agents by itself.</string>
     <string name="agent_not_taken_you_can_add_self">You can add yourself on its page.</string>
     <string name="agent_not_taken_you_can_add_other">You can add %1$s on its page.</string>
     <string name="agent_not_taken_ask_to_add_self">Ask %1$s to add you.</string>
@@ -8493,6 +8495,9 @@
     <string name="settings_computers_placement_not_taken_creator_you">You created it and aren't on the list. Once you are added, this Computer takes it the next time it connects.</string>
     <string name="settings_computers_placement_not_taken_creator_unknown">Its creator isn't on the list. Move it here from its profile.</string>
     <string name="settings_computers_placement_not_taken_no_creator">No person created it. Move it here from its profile.</string>
+    <string name="settings_computers_placement_not_taken_not_automatic">This Computer doesn't take agents by itself.</string>
+    <string name="settings_computers_placement_not_taken_not_automatic_can_move">This Computer doesn't take agents by itself. Move it here from its profile.</string>
+    <string name="agent_detail_hidden_computer">Someone else's computer</string>
     <string name="settings_computers_placement_refuses_you">Only people on its list</string>
     <string name="settings_computers_placement_can_add_you_self">you can add yourself</string>
     <string name="settings_computers_placement_can_add_you_other">%1$s can add you</string>

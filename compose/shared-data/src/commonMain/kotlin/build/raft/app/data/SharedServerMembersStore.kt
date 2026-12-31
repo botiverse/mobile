@@ -6573,6 +6573,9 @@ private fun MemberProfile.mergeAuthoritativeProfile(
                 if (replaceReadiness) incoming.agentAppliedReasoningEffort
                 else incoming.agentAppliedReasoningEffort ?: agentAppliedReasoningEffort,
             agentMoving = if (replaceReadiness) incoming.agentMoving else incoming.agentMoving || agentMoving,
+            agentComputerHidden =
+                if (replaceReadiness) incoming.agentComputerHidden
+                else incoming.agentComputerHidden || agentComputerHidden,
             agentCreatorUserId = incoming.agentCreatorUserId ?: agentCreatorUserId,
             agentCreatorType = incoming.agentCreatorType ?: agentCreatorType,
             agentCreatorId = incoming.agentCreatorId ?: agentCreatorId,

@@ -88,12 +88,29 @@ internal fun shouldShowComputerPlacementSection(
     enabled: Boolean,
     isComputer: Boolean,
     placement: ComputerPlacement?,
-): Boolean = enabled && isComputer && placement != null
+    membersOwn: Boolean = false,
+): Boolean {
+    if (!enabled || !isComputer || placement == null) return false
+    // Web ComputerPlacementSection (slock #20326): a member's Computer whose key was revoked
+    // with nobody attached, nobody on the list, and no notTaken agents has nothing to show read-only.
+    val readOnly = membersOwn && !placement.canEdit
+    if (
+        readOnly &&
+        placement.mode == ComputerPlacementMode.List &&
+        placement.attachedBy == null &&
+        placement.users.isEmpty() &&
+        placement.notTaken.isEmpty()
+    ) {
+        return false
+    }
+    return true
+}
 
 /** Snapshot of placement state & callbacks passed into `RaftSettingsComputerDetailContent`. */
 internal class RaftComputerPlacementBinding(
     val enabled: Boolean,
     val placement: ComputerPlacement?,
+    val membersOwn: Boolean = false,
     val choosingMode: ComputerPlacementMode? = null,
     val saving: Boolean = false,
     val modeError: String? = null,
@@ -404,6 +421,16 @@ internal fun RaftComputerPlacementSection(
     val membersById = remember(members) { members.associateBy { it.id.value } }
     val effectiveMode = binding.choosingMode ?: placement.mode
     val controlsDisabled = !placement.canEdit || binding.saving
+    val readOnly = binding.membersOwn && !placement.canEdit
+    if (
+        readOnly &&
+        effectiveMode == ComputerPlacementMode.List &&
+        placement.attachedBy == null &&
+        placement.users.isEmpty() &&
+        placement.notTaken.isEmpty()
+    ) {
+        return
+    }
 
     fun personName(person: ComputerPlacementPerson): String = computerPlacementPersonName(person, membersById)
 
@@ -415,38 +442,48 @@ internal fun RaftComputerPlacementSection(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                RaftRadioGroup {
-                    RaftRadioRow(
-                        label = stringResource(Res.string.settings_computers_placement_everyone),
-                        selected = effectiveMode == ComputerPlacementMode.Everyone,
-                        onClick = {
-                            if (!controlsDisabled && effectiveMode != ComputerPlacementMode.Everyone) {
-                                binding.onSetMode(ComputerPlacementMode.Everyone)
-                            }
-                        },
-                        enabled = !controlsDisabled,
-                        modifier = Modifier.testTag(RAFT_COMPUTER_PLACEMENT_MODE_EVERYONE_TAG),
-                    )
-                    RaftRadioRow(
-                        label = stringResource(Res.string.settings_computers_placement_list),
-                        selected = effectiveMode == ComputerPlacementMode.List,
-                        onClick = {
-                            if (!controlsDisabled && effectiveMode != ComputerPlacementMode.List) {
-                                binding.onSetMode(ComputerPlacementMode.List)
-                            }
-                        },
-                        enabled = !controlsDisabled,
-                        modifier = Modifier.testTag(RAFT_COMPUTER_PLACEMENT_MODE_LIST_TAG),
+            if (readOnly) {
+                if (effectiveMode == ComputerPlacementMode.Everyone) {
+                    RaftText(
+                        text = stringResource(Res.string.settings_computers_placement_everyone),
+                        style = typography.callout,
+                        color = colors.foreground,
                     )
                 }
-                binding.modeError?.takeIf { it.isNotBlank() }?.let { error ->
-                    RaftText(
-                        text = error,
-                        style = typography.caption,
-                        color = colors.dangerStrong,
-                        modifier = Modifier.testTag(RAFT_COMPUTER_PLACEMENT_MODE_STATUS_TAG),
-                    )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RaftRadioGroup {
+                        RaftRadioRow(
+                            label = stringResource(Res.string.settings_computers_placement_everyone),
+                            selected = effectiveMode == ComputerPlacementMode.Everyone,
+                            onClick = {
+                                if (!controlsDisabled && effectiveMode != ComputerPlacementMode.Everyone) {
+                                    binding.onSetMode(ComputerPlacementMode.Everyone)
+                                }
+                            },
+                            enabled = !controlsDisabled,
+                            modifier = Modifier.testTag(RAFT_COMPUTER_PLACEMENT_MODE_EVERYONE_TAG),
+                        )
+                        RaftRadioRow(
+                            label = stringResource(Res.string.settings_computers_placement_list),
+                            selected = effectiveMode == ComputerPlacementMode.List,
+                            onClick = {
+                                if (!controlsDisabled && effectiveMode != ComputerPlacementMode.List) {
+                                    binding.onSetMode(ComputerPlacementMode.List)
+                                }
+                            },
+                            enabled = !controlsDisabled,
+                            modifier = Modifier.testTag(RAFT_COMPUTER_PLACEMENT_MODE_LIST_TAG),
+                        )
+                    }
+                    binding.modeError?.takeIf { it.isNotBlank() }?.let { error ->
+                        RaftText(
+                            text = error,
+                            style = typography.caption,
+                            color = colors.dangerStrong,
+                            modifier = Modifier.testTag(RAFT_COMPUTER_PLACEMENT_MODE_STATUS_TAG),
+                        )
+                    }
                 }
             }
 
@@ -490,6 +527,7 @@ internal fun RaftComputerPlacementSection(
             if (placement.notTaken.isNotEmpty()) {
                 PlacementNotTakenList(
                     entries = placement.notTaken,
+                    canMove = placement.canPlace,
                     membersById = membersById,
                     currentUserId = currentUserId,
                     serverId = serverId,
@@ -630,6 +668,7 @@ private fun PlacementAllowedUsersList(
 @Composable
 private fun PlacementNotTakenList(
     entries: List<ComputerPlacementNotTakenAgent>,
+    canMove: Boolean,
     membersById: Map<String, MemberProfile>,
     currentUserId: String?,
     serverId: String?,
@@ -653,6 +692,12 @@ private fun PlacementNotTakenList(
                 val creator = entry.creator
                 val description =
                     when {
+                        entry.reason == ComputerNotTakenReason.NotAutomatic ->
+                            if (canMove) {
+                                stringResource(Res.string.settings_computers_placement_not_taken_not_automatic_can_move)
+                            } else {
+                                stringResource(Res.string.settings_computers_placement_not_taken_not_automatic)
+                            }
                         entry.reason == ComputerNotTakenReason.NoCreator ->
                             stringResource(Res.string.settings_computers_placement_not_taken_no_creator)
                         creator == null ->

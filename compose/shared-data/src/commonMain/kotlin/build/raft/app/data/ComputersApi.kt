@@ -616,6 +616,7 @@ interface RaftComputersApi {
                 latestComputerVersion = wire.latestComputerVersion,
                 onlineCount = wire.machines.count { it.status == "online" },
                 suggestedRuntimeVersions = parseSuggestedRuntimeVersions(wire.suggestedRuntimeVersions),
+                canAddComputer = wire.canAddComputer,
             )
         }
 
@@ -1205,6 +1206,12 @@ sealed interface ComputerProcJobStopResult {
      * (`suggested_runtime_versions_live_v0`, `slock#18925`); null when absent, off, or malformed.
      */
     val suggestedRuntimeVersions: SuggestedRuntimeVersionsManifest? = null,
+    /**
+     * Server-authoritative Add Computer gate from `GET /api/servers/:id/machines` (`canAddComputer`,
+     * slock #20326): non-null on servers that support member-owned Computers; null on older servers
+     * (callers fall back to role-based `canManageServer`).
+     */
+    val canAddComputer: Boolean? = null,
 )
 
 @RaftCoreInternalApi data class ComputerSummary(
@@ -1341,6 +1348,19 @@ sealed interface ComputerProcJobStopResult {
      * rather than "Public (no owner)"; null when no list limits it or on older servers.
      */
     val allowedUserIds: List<String>? = null,
+    /**
+     * Who edits this Computer's placement list (`GET /api/servers/:id/machines` `placementEditor`,
+     * shared `MachinePlacementFields`, slock #20326): `"attacher"` on a Computer a member added
+     * (only its attacher edits its list; its list holds even when `computer_allowed_users_v0` is
+     * off), `"admins"` otherwise; null on older servers.
+     */
+    val placementEditor: String? = null,
+    /**
+     * Whether this viewer may create a new managed agent on this Computer (`GET /api/servers/:id/machines`
+     * `canCreateAgents`, slock #20326): true for members on Computers they attached or are listed on;
+     * null on older servers (callers fall back to role-based `createAgents`).
+     */
+    val canCreateAgents: Boolean? = null,
     /**
      * Computer allowed-users placement hint (`GET /api/servers/:id/machines` `canPlaceAgents`,
      * shared `MachinePlacementFields`, slock #19911): false only when this Computer's list keeps
@@ -1639,6 +1659,8 @@ private data class ComputersListResponseDto(
     // docs/contracts/suggested-runtime-versions.md, slock#18925). Kept raw so a malformed payload
     // is dropped by parseSuggestedRuntimeVersions without failing the machine list load.
     val suggestedRuntimeVersions: JsonElement? = null,
+    // Server-authoritative Add Computer gate (slock #20326, routes/servers.ts GET /:id/machines).
+    val canAddComputer: Boolean? = null,
 )
 
 @Serializable
@@ -1759,6 +1781,8 @@ private data class ComputerDto(
     // `MachinePlacementFields`, routes/servers.ts buildMachineList): `allowedUserIds` is present (including `[]`)
     // whenever a list limits this Computer; `canPlaceAgents` is `false` only when the list refuses the viewer.
     val allowedUserIds: List<String>? = null,
+    val placementEditor: String? = null,
+    val canCreateAgents: Boolean? = null,
     val canPlaceAgents: Boolean? = null
 )
 
@@ -2150,9 +2174,17 @@ private fun ComputerDto.toSummary(): ComputerSummary? {
         codexRealtimeVoice = codexRealtimeVoice == true,
         cloudState = cloudState?.trim()?.takeIf { it.isNotBlank() },
         allowedUserIds = allowedUserIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
+        placementEditor = normalizePlacementEditor(placementEditor),
+        canCreateAgents = canCreateAgents,
         canPlaceAgents = canPlaceAgents != false
     )
 }
+
+internal fun normalizePlacementEditor(raw: String?): String? =
+    raw?.trim()?.takeIf { it == "attacher" || it == "admins" }
+
+@RaftCoreInternalApi val ComputerSummary.isMemberOwnComputer: Boolean
+    get() = placementEditor == "attacher"
 
 internal fun normalizeWorkerRuntimesChangeBy(raw: String?): String? =
     raw?.trim()?.takeIf {

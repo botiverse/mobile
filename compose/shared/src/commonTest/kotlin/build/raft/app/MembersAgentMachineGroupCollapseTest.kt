@@ -11,6 +11,7 @@ import build.raft.app.members.RaftMembersPayload
 import build.raft.app.members.forMembersRoute
 import build.raft.app.members.groupedAgentMembers
 import build.raft.app.members.groupedAgentMembersByCreator
+import build.raft.app.members.membersHiddenComputerGroupLabel
 import build.raft.app.members.membersNoComputerGroupLabel
 import build.raft.app.members.membersNoKnownCreatorGroupLabel
 import build.raft.app.members.resolveAgentGroupCollapseToggle
@@ -224,6 +225,39 @@ class MembersAgentMachineGroupCollapseTest {
 
         val renamed = groupedAgentMembers(agents) { id -> mapOf("machine-2" to "Office Studio")[id] }
         assertEquals("Office Studio", renamed.single { it.key == "machine-2" }.label, "the computer list wins over a stale row name")
+    }
+
+    @Test
+    fun hiddenComputerAgentsGroupBeforeNoComputerAndPreviewShowsHidden() {
+        val visible = member("a-visible", "computer:Studio", "computer-id:machine-1")
+        val hidden =
+            member("a-hidden").copy(
+                agentComputerHidden = true,
+                roleDescription = "claude",
+                model = "claude-sonnet-4-6",
+            )
+        val unplaced = member("a-none")
+
+        val groups =
+            groupedAgentMembers(
+                members = listOf(unplaced, hidden, visible),
+                machineOrder = listOf("machine-1"),
+            )
+        assertEquals(
+            listOf(
+                "machine-1",
+                build.raft.app.data.MembersAgentMachineGroupHiddenMachineKey,
+                MembersAgentMachineGroupNoMachineKey,
+            ),
+            groups.map { it.key },
+        )
+        assertEquals(
+            membersHiddenComputerGroupLabel,
+            groups.single { it.key == build.raft.app.data.MembersAgentMachineGroupHiddenMachineKey }.label,
+        )
+
+        val preview = build.raft.app.members.raftProfilePreviewCardModel(profile = hidden)
+        assertEquals(build.raft.app.members.RaftProfilePreviewComputer.Hidden, preview.computer)
     }
 
     @Test

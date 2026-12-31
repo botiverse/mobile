@@ -155,18 +155,24 @@ internal fun RaftDescriptionListScope.MembersAgentComputerInfoRows(
         // Truth source is the computers store, not `machineId != null` (task #259).
         val statusRow = machineStatusRow(summary?.machineId)
         val machineName = summary?.machineName?.takeIf { it.isNotBlank() } ?: member.membersComputerName
+        val computerHidden = summary?.computerHidden == true || member.agentComputerHidden
         MembersAgentInfoField(label = stringResource(Res.string.member_label_computer)) {
             when (statusRow) {
                 // artin: 甲 -- until the store has answered, the row has no value (web
                 // `agentMachineRow.kind === "pending" ? null`), so it cannot flash
                 // "No computer assigned" before flipping to the machine.
                 MembersMachineStatusRow.Loading -> Unit
-                // Web `text-foreground-hint` on the callout.
+                // Web `text-foreground-hint` on the callout; a hidden Computer says "Someone else's computer" (slock #20326).
                 MembersMachineStatusRow.NoComputer ->
                     RaftText(
-                        text = stringResource(Res.string.member_machine_no_computer_assigned),
+                        text =
+                            if (computerHidden) {
+                                stringResource(Res.string.agent_detail_hidden_computer)
+                            } else {
+                                stringResource(Res.string.member_machine_no_computer_assigned)
+                            },
                         style = membersInfoValueStyle(),
-                        color = RaftTheme.colors.foregroundHint
+                        color = if (computerHidden) RaftTheme.colors.foreground else RaftTheme.colors.foregroundHint
                     )
                 is MembersMachineStatusRow.Machine -> {
                     // Web: a `font-mono text-foreground` button that opens the computer, underlined on

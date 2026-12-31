@@ -73,6 +73,8 @@ import kotlin.time.TimeSource
     val seededFromDurable: Boolean = false,
     /** The last Add Computer gate the settings page computed for this server (first-frame seed). */
     val canAddComputer: Boolean? = null,
+    /** Server-authoritative `canAddComputer` from `GET /api/servers/:id/machines` (slock #20326); wins over role fallback when non-null. */
+    val serverCanAddComputer: Boolean? = null,
     /**
      * When this session saw an online Computer go offline (`machineId -> epochMillis`, web
      * `machineStore.computerOfflineObservedAt`, slock #13076). Never set on initial load or
@@ -726,6 +728,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                             status = SharedComputersLoadStatus.Loaded,
                             hasSnapshot = true,
                             canAddComputer = current.canAddComputer,
+                            serverCanAddComputer = result.data.canAddComputer,
                             offlineObservedAtMs =
                                 if (current.hasSnapshot) {
                                     reconcileComputerOfflineObservedAtMs(
@@ -745,6 +748,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                             status = SharedComputersLoadStatus.Loaded,
                             hasSnapshot = true,
                             canAddComputer = current.canAddComputer,
+                            serverCanAddComputer = current.serverCanAddComputer,
                             offlineObservedAtMs = emptyMap(),
                         )
                     }
@@ -866,7 +870,9 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                                     },
                                 workerRuntimesChangeBy =
                                     machine.workerRuntimesChangeBy
-                                        ?: if (machine.workerRuntimesTurnedOn == null) previous?.workerRuntimesChangeBy else null
+                                        ?: if (machine.workerRuntimesTurnedOn == null) previous?.workerRuntimesChangeBy else null,
+                                placementEditor = machine.placementEditor ?: previous?.placementEditor,
+                                canCreateAgents = machine.canCreateAgents ?: previous?.canCreateAgents,
                                 // Note: `voiceWorker` is live capability state emitted on sync rows by `buildMachineList`
                                 // (slock #18055), so it always takes `machine.voiceWorker` and is never carried over from `previous`;
                                 // `codexRealtimeVoice` (slock agentCodexRealtime.ts), `cloudState` (slock #20235),
@@ -1003,9 +1009,10 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
         val state = _state.value
         val slice = state.selectComputerServerSlice(serverId).takeIf { it.hasSnapshot } ?: return null
         return (slice.toSettingsComputersResult(state.owner?.accountId) as? DataResult.Content)?.data?.let { snapshot ->
-            val canAdd = slice.canAddComputer ?: false
+            val canAdd = slice.serverCanAddComputer ?: slice.canAddComputer ?: false
             snapshot.copy(
                 canAddComputer = canAdd,
+                serverCanAddComputer = slice.serverCanAddComputer,
                 addComputerUnavailableReason = if (canAdd) null else "server_admin_required"
             )
         }
@@ -1253,6 +1260,7 @@ private fun SharedComputersOwner.durableKey(serverId: String): RaftDurableSnapsh
     val latestDaemonVersion: String? = null,
     val latestComputerVersion: String? = null,
     val canAddComputer: Boolean? = null,
+    val serverCanAddComputer: Boolean? = null,
     val savedAtMs: Long = 0L
 )
 
@@ -1304,7 +1312,9 @@ private fun SharedComputersOwner.durableKey(serverId: String): RaftDurableSnapsh
     val canChangeWorkerRuntimes: Boolean = false,
     val workerRuntimesChangeBy: String? = null,
     /** Computer allowed-users list (slock #20374): non-null (including `[]`) while a list limits this Computer. */
-    val allowedUserIds: List<String>? = null
+    val allowedUserIds: List<String>? = null,
+    /** Who edits this Computer's placement list (slock #20326): `"attacher"` on a member's own Computer. */
+    val placementEditor: String? = null
 )
 
 @Serializable
@@ -1391,7 +1401,8 @@ private fun SharedComputersServerSlice.toDurableRecord(): RaftComputersDurableRe
                     workerRuntimesTurnedOn = machine.workerRuntimesTurnedOn,
                     canChangeWorkerRuntimes = machine.canChangeWorkerRuntimes,
                     workerRuntimesChangeBy = machine.workerRuntimesChangeBy,
-                    allowedUserIds = machine.allowedUserIds
+                    allowedUserIds = machine.allowedUserIds,
+                    placementEditor = machine.placementEditor
                 )
             },
         machineCount = machineCount,
@@ -1399,6 +1410,7 @@ private fun SharedComputersServerSlice.toDurableRecord(): RaftComputersDurableRe
         latestDaemonVersion = latestDaemonVersion,
         latestComputerVersion = latestComputerVersion,
         canAddComputer = canAddComputer,
+        serverCanAddComputer = serverCanAddComputer,
         savedAtMs = defaultNowMillis()
     )
 
@@ -1450,6 +1462,7 @@ private fun RaftComputersDurableRecord.toServerSlice(): SharedComputersServerSli
                     // Live Cloud Computer state (slock #20235): never restored stale from cold cache.
                     cloudState = null,
                     allowedUserIds = machine.allowedUserIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
+                    placementEditor = normalizePlacementEditor(machine.placementEditor),
                     // Live placement refusal hint (slock #19911): default allowed on cold cache until live refresh.
                     canPlaceAgents = true
                 )
@@ -1461,7 +1474,8 @@ private fun RaftComputersDurableRecord.toServerSlice(): SharedComputersServerSli
         status = SharedComputersLoadStatus.Loaded,
         hasSnapshot = true,
         seededFromDurable = true,
-        canAddComputer = canAddComputer
+        canAddComputer = canAddComputer,
+        serverCanAddComputer = serverCanAddComputer
     )
 
 private fun DataResult<ComputerListSummary>.logOutcome(): String =
@@ -1519,9 +1533,10 @@ private fun SharedComputersState.toSettingsComputersLiveUpdate(serverId: String)
     val snapshot =
         if (slice.hasSnapshot) {
             (slice.toSettingsComputersResult(owner?.accountId) as? DataResult.Content)?.data?.let { raw ->
-                val canAdd = slice.canAddComputer ?: false
+                val canAdd = slice.serverCanAddComputer ?: slice.canAddComputer ?: false
                 raw.copy(
                     canAddComputer = canAdd,
+                    serverCanAddComputer = slice.serverCanAddComputer,
                     addComputerUnavailableReason = if (canAdd) null else "server_admin_required"
                 )
             }
@@ -1543,7 +1558,8 @@ private fun SharedComputersServerSlice.toSettingsComputersResult(userId: String?
         DataResult.Content(
             SettingsComputersSnapshot(
                 computers = machines.inComputerListOrder(userId).map { it.toSettingsComputerSnapshot() },
-                canAddComputer = false,
+                canAddComputer = serverCanAddComputer ?: canAddComputer ?: false,
+                serverCanAddComputer = serverCanAddComputer,
                 addComputerUnavailableReason = null,
                 latestDaemonVersion = latestDaemonVersion,
                 latestComputerVersion = latestComputerVersion

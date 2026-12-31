@@ -6146,6 +6146,7 @@
     <string name="settings_computers_worker_runtimes_change_by_owner">@%1$s（这台 Computer 的所有者）或服务器的所有者、管理员可以更改此项。</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">这台 Computer 是公共的：此服务器的任何成员都可以更改此项。</string>
     <string name="settings_computers_worker_runtimes_change_by_connector">这台 Computer 没有所有者：授权人或服务器的所有者、管理员可以更改此项。</string>
+    <string name="settings_computers_worker_runtimes_change_by_list">能在这台 Computer 上放 Agent 的人可以更改此项。</string>
     <string name="settings_computers_worker_runtimes_save_failed">没能为 Worker 打开或关闭 %1$s，请重试。</string>
     <string name="settings_computers_handover_button">更换授权人</string>
     <string name="settings_computers_handover_dialog_title">更换这台 Computer 的授权人</string>
@@ -8470,6 +8471,7 @@
     <string name="agent_not_taken_creator_you">%1$s 没有接收它：它由你创建，而你不在那台 Computer 的名单上。</string>
     <string name="agent_not_taken_creator_unknown">%1$s 没有接收它：它的创建者不在那台 Computer 的名单上。</string>
     <string name="agent_not_taken_no_creator">%1$s 没有接收它：它不是由人创建的。</string>
+    <string name="agent_not_taken_not_automatic">%1$s 不会自动接收 Agent。</string>
     <string name="agent_not_taken_you_can_add_self">你可以在那台 Computer 的页面上把自己加进名单。</string>
     <string name="agent_not_taken_you_can_add_other">你可以在那台 Computer 的页面上把 %1$s 加进名单。</string>
     <string name="agent_not_taken_ask_to_add_self">请让 %1$s 把你加进名单。</string>
@@ -8492,6 +8494,9 @@
     <string name="settings_computers_placement_not_taken_creator_you">它由你创建，而你不在名单上。加入名单后，这台 Computer 下次连接时会接收它。</string>
     <string name="settings_computers_placement_not_taken_creator_unknown">它的创建者不在名单上。请从它的资料页把它迁到这里。</string>
     <string name="settings_computers_placement_not_taken_no_creator">它不是由人创建的。请从它的资料页把它迁到这里。</string>
+    <string name="settings_computers_placement_not_taken_not_automatic">这台 Computer 不会自动接收 Agent。</string>
+    <string name="settings_computers_placement_not_taken_not_automatic_can_move">这台 Computer 不会自动接收 Agent。请从它的资料页把它迁到这里。</string>
+    <string name="agent_detail_hidden_computer">他人的 Computer</string>
     <string name="settings_computers_placement_refuses_you">只有名单上的人能放</string>
     <string name="settings_computers_placement_can_add_you_self">你可以把自己加进去</string>
     <string name="settings_computers_placement_can_add_you_other">%1$s 可以把你加进去</string>

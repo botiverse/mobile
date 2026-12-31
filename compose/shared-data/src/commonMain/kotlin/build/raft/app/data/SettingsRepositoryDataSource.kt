@@ -1872,10 +1872,12 @@ class RealSettingsRepository(
             if (computers.isEmpty()) {
                 warningLogger("empty_items source=settings_machines stage=list_extract root=machines")
             }
+            val effectiveCanAddComputer = summary.canAddComputer ?: canManageServer
             SettingsComputersSnapshot(
                 computers = computers,
-                canAddComputer = canManageServer,
-                addComputerUnavailableReason = if (canManageServer) null else "server_admin_required",
+                canAddComputer = effectiveCanAddComputer,
+                serverCanAddComputer = summary.canAddComputer,
+                addComputerUnavailableReason = if (effectiveCanAddComputer) null else "server_admin_required",
                 latestDaemonVersion = summary.latestDaemonVersion,
                 latestComputerVersion = summary.latestComputerVersion
             )
@@ -3492,6 +3494,8 @@ private fun List<SettingsComputerAgentSnapshot>.enrichWithMembers(
         codexRealtimeVoice = codexRealtimeVoice,
         cloudState = cloudState,
         allowedUserIds = allowedUserIds,
+        placementEditor = placementEditor,
+        canCreateAgents = canCreateAgents,
         canPlaceAgents = canPlaceAgents
     )
 

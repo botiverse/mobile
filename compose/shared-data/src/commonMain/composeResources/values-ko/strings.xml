@@ -5925,6 +5925,7 @@
     <string name="settings_computers_worker_runtimes_change_by_owner">이 Computer의 소유자인 @%1$s 또는 서버 소유자나 관리자가 변경할 수 있습니다.</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">이 Computer는 공개 상태입니다. 이 서버의 모든 멤버가 변경할 수 있습니다.</string>
     <string name="settings_computers_worker_runtimes_change_by_connector">이 컴퓨터에는 소유자가 없어요. 이 컴퓨터를 연결한 사람 또는 서버 소유자나 관리자가 변경할 수 있어요.</string>
+    <string name="settings_computers_worker_runtimes_change_by_list">이 컴퓨터에 에이전트를 둘 수 있는 사람이 변경할 수 있어요.</string>
     <string name="settings_computers_worker_runtimes_save_failed">Worker용 %1$s 설정을 변경하지 못했어요. 다시 시도해 주세요.</string>
     <string name="settings_computers_handover_button">넘기기</string>
     <string name="settings_computers_handover_dialog_title">이 컴퓨터 넘기기</string>
@@ -8469,6 +8470,7 @@
     <string name="agent_not_taken_creator_you">%1$s에서 받지 않아요. 만든 사람인 내가 그 컴퓨터의 목록에 없어요.</string>
     <string name="agent_not_taken_creator_unknown">%1$s에서 받지 않아요. 만든 사람이 그 컴퓨터의 목록에 없어요.</string>
     <string name="agent_not_taken_no_creator">%1$s에서 받지 않아요. 사람이 만든 에이전트가 아니에요.</string>
+    <string name="agent_not_taken_not_automatic">%1$s에서는 에이전트를 자동으로 받지 않아요.</string>
     <string name="agent_not_taken_you_can_add_self">그 컴퓨터의 페이지에서 직접 나를 추가할 수 있어요.</string>
     <string name="agent_not_taken_you_can_add_other">그 컴퓨터의 페이지에서 %1$s 님을 추가할 수 있어요.</string>
     <string name="agent_not_taken_ask_to_add_self">%1$s 님에게 나를 추가해 달라고 요청하세요.</string>
@@ -8491,6 +8493,9 @@
     <string name="settings_computers_placement_not_taken_creator_you">내가 만들었지만 목록에 내가 없어요. 목록에 추가되면 이 컴퓨터가 다음에 연결될 때 받아요.</string>
     <string name="settings_computers_placement_not_taken_creator_unknown">만든 사람이 목록에 없어요. 에이전트 프로필에서 이 컴퓨터로 옮겨 주세요.</string>
     <string name="settings_computers_placement_not_taken_no_creator">사람이 만든 에이전트가 아니에요. 에이전트 프로필에서 이 컴퓨터로 옮겨 주세요.</string>
+    <string name="settings_computers_placement_not_taken_not_automatic">이 컴퓨터는 에이전트를 자동으로 받지 않아요.</string>
+    <string name="settings_computers_placement_not_taken_not_automatic_can_move">이 컴퓨터는 에이전트를 자동으로 받지 않아요. 에이전트 프로필에서 이 컴퓨터로 옮겨 주세요.</string>
+    <string name="agent_detail_hidden_computer">다른 사람의 컴퓨터</string>
     <string name="settings_computers_placement_refuses_you">목록에 있는 사람만 가능</string>
     <string name="settings_computers_placement_can_add_you_self">직접 추가할 수 있음</string>
     <string name="settings_computers_placement_can_add_you_other">%1$s 님이 추가해 줄 수 있음</string>

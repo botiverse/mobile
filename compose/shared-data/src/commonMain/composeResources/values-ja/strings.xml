@@ -6146,6 +6146,7 @@
     <string name="settings_computers_worker_runtimes_change_by_owner">この Computer の所有者である @%1$s、またはサーバーの所有者や管理者が変更できます。</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">この Computer は公開設定です。このサーバーのすべてのメンバーが変更できます。</string>
     <string name="settings_computers_worker_runtimes_change_by_connector">このコンピューターにはオーナーがいません。接続者、またはサーバーのオーナーか管理者が変更できます。</string>
+    <string name="settings_computers_worker_runtimes_change_by_list">このコンピューターにエージェントを置ける人が変更できます。</string>
     <string name="settings_computers_worker_runtimes_save_failed">Worker 向けに %1$s を変更できませんでした。もう一度お試しください。</string>
     <string name="settings_computers_handover_button">引き渡す</string>
     <string name="settings_computers_handover_dialog_title">このコンピューターを引き渡す</string>
@@ -8470,6 +8471,7 @@
     <string name="agent_not_taken_creator_you">%1$s は受け入れていません。作成者のあなたが、そのコンピューターのリストにないためです。</string>
     <string name="agent_not_taken_creator_unknown">%1$s は受け入れていません。作成者が、そのコンピューターのリストにないためです。</string>
     <string name="agent_not_taken_no_creator">%1$s は受け入れていません。人が作成したエージェントではないためです。</string>
+    <string name="agent_not_taken_not_automatic">%1$s はエージェントを自動では受け入れません。</string>
     <string name="agent_not_taken_you_can_add_self">そのコンピューターのページで自分を追加できます。</string>
     <string name="agent_not_taken_you_can_add_other">そのコンピューターのページで %1$s を追加できます。</string>
     <string name="agent_not_taken_ask_to_add_self">%1$s にあなたの追加を依頼してください。</string>
@@ -8492,6 +8494,9 @@
     <string name="settings_computers_placement_not_taken_creator_you">あなたが作成しましたが、リストにありません。リストに追加されると、このコンピューターが次に接続したときに受け入れます。</string>
     <string name="settings_computers_placement_not_taken_creator_unknown">作成者がリストにありません。エージェントのプロフィールからここへ移行してください。</string>
     <string name="settings_computers_placement_not_taken_no_creator">人が作成したエージェントではありません。エージェントのプロフィールからここへ移行してください。</string>
+    <string name="settings_computers_placement_not_taken_not_automatic">このコンピューターはエージェントを自動では受け入れません。</string>
+    <string name="settings_computers_placement_not_taken_not_automatic_can_move">このコンピューターはエージェントを自動では受け入れません。エージェントのプロフィールからここへ移行してください。</string>
+    <string name="agent_detail_hidden_computer">他のメンバーのコンピューター</string>
     <string name="settings_computers_placement_refuses_you">リストにある人のみ使えます</string>
     <string name="settings_computers_placement_can_add_you_self">自分で追加できます</string>
     <string name="settings_computers_placement_can_add_you_other">%1$s があなたを追加できます</string>

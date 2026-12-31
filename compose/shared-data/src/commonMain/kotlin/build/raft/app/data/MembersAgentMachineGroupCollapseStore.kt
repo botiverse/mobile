@@ -71,6 +71,9 @@ import build.raft.app.RaftCoreInternalApi
 
 @RaftCoreInternalApi const val MembersAgentMachineGroupNoMachineKey = "__no_machine__"
 
+/** Group key for agents on limited Computers this viewer may not see (`computerHidden`, slock #20326). */
+@RaftCoreInternalApi const val MembersAgentMachineGroupHiddenMachineKey = "__hidden_machine__"
+
 @RaftCoreInternalApi class KeyValueMembersAgentMachineGroupCollapseStore(
     private val store: SharedPreferenceStore
 ) : MembersAgentMachineGroupCollapseStore {
