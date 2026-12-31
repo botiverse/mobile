@@ -95,7 +95,7 @@ internal fun RaftComputerWorkerRuntimesSection(
         when {
             itsList ->
                 stringResource(Res.string.settings_computers_worker_runtimes_change_by_list)
-            !publicComputer ->
+            !publicComputer && ownerName != null ->
                 stringResource(Res.string.settings_computers_worker_runtimes_change_by_owner, ownerName)
             computer.workerRuntimesChangeBy == "any_member" ->
                 stringResource(Res.string.settings_computers_worker_runtimes_change_by_any_member)
