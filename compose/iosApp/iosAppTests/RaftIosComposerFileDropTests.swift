@@ -42,6 +42,39 @@ final class RaftIosComposerFileDropTests: XCTestCase {
             ),
             .file(loadTypeIdentifier: UTType.item.identifier)
         )
+        // Finder metadata UTIs (non-data) must not win over real file content UTIs.
+        XCTAssertEqual(
+            RaftIosComposerFileDropClassifier.classify(
+                registeredTypeIdentifiers: [
+                    "com.apple.finder.node",
+                    "com.apple.pasteboard.promised-file-url",
+                    UTType.fileURL.identifier,
+                    UTType.pdf.identifier,
+                ],
+                suggestedName: "contract.pdf"
+            ),
+            .file(loadTypeIdentifier: UTType.pdf.identifier)
+        )
+        // Concrete binary/media UTIs must win over co-advertised plain-text path strings.
+        XCTAssertEqual(
+            RaftIosComposerFileDropClassifier.classify(
+                registeredTypeIdentifiers: [
+                    UTType.fileURL.identifier,
+                    UTType.utf8PlainText.identifier,
+                    UTType.png.identifier,
+                ],
+                suggestedName: "screenshot.png"
+            ),
+            .file(loadTypeIdentifier: UTType.png.identifier)
+        )
+        // Non-text binary file with co-advertised plain-text falls back to public.item / file-url.
+        XCTAssertEqual(
+            RaftIosComposerFileDropClassifier.classify(
+                registeredTypeIdentifiers: [UTType.fileURL.identifier, UTType.utf8PlainText.identifier],
+                suggestedName: "archive.bin"
+            ),
+            .file(loadTypeIdentifier: UTType.item.identifier)
+        )
     }
 
     func testClassifierAcceptsPhotosAndBinaryAttachmentsWithoutFileURL() {
@@ -141,6 +174,37 @@ final class RaftIosComposerFileDropTests: XCTestCase {
         XCTAssertEqual(url1.lastPathComponent, "report.pdf")
         XCTAssertEqual(url2.lastPathComponent, "report (2).pdf")
         XCTAssertEqual(folderResult, .folder)
+
+        // Symlink to a regular file stages a real regular file preserving the link's filename;
+        // symlink to a directory is detected as `.folder`.
+        let fileLink = sourceDir.appendingPathComponent("alias-report.pdf")
+        let dirLink = sourceDir.appendingPathComponent("alias-dir")
+        try fm.createSymbolicLink(at: fileLink, withDestinationURL: fileA)
+        try fm.createSymbolicLink(at: dirLink, withDestinationURL: fileB)
+
+        let stagedLink = RaftIosComposerFileDrop.stageFile(
+            from: fileLink,
+            suggestedName: nil,
+            typeIdentifier: UTType.pdf.identifier,
+            into: stagingDir,
+            usedNames: &usedNames
+        )
+        guard case .staged(let stagedLinkURL) = stagedLink else {
+            return XCTFail("Expected symlink to regular file to stage cleanly")
+        }
+        XCTAssertEqual(stagedLinkURL.lastPathComponent, "alias-report.pdf")
+        let linkValues = try stagedLinkURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        XCTAssertEqual(linkValues.isSymbolicLink, false)
+        XCTAssertEqual(linkValues.isRegularFile, true)
+
+        let stagedDirLink = RaftIosComposerFileDrop.stageFile(
+            from: dirLink,
+            suggestedName: nil,
+            typeIdentifier: UTType.item.identifier,
+            into: stagingDir,
+            usedNames: &usedNames
+        )
+        XCTAssertEqual(stagedDirLink, .folder)
     }
 
     @MainActor
@@ -204,5 +268,43 @@ final class RaftIosComposerFileDropTests: XCTestCase {
         XCTAssertEqual(rightSink.droppedFiles, [[stagedFile.path]])
         XCTAssertEqual(rightSink.droppedFolders, [1])
         XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
+    }
+
+    @MainActor
+    func testAttachDoesNotForceLoadViewAndZoneRegistrationHookFires() {
+        final class CounterBox: @unchecked Sendable {
+            var count = 0
+        }
+        let unloadedVC = UIViewController()
+        XCTAssertFalse(unloadedVC.isViewLoaded)
+        RaftIosComposerFileDrop.attach(to: unloadedVC)
+        XCTAssertFalse(unloadedVC.isViewLoaded)
+
+        let loadedVC = UIViewController()
+        _ = loadedVC.view
+        XCTAssertTrue(loadedVC.isViewLoaded)
+        let previousHook = RaftIosComposerFileDropHost.shared.onViewControllerZoneRegistered
+        let hooked = CounterBox()
+        RaftIosComposerFileDropHost.shared.onViewControllerZoneRegistered = { vc in
+            hooked.count += 1
+            MainActor.assumeIsolated {
+                RaftIosComposerFileDrop.attach(to: vc)
+            }
+        }
+        defer { RaftIosComposerFileDropHost.shared.onViewControllerZoneRegistered = previousHook }
+
+        let zoneId = RaftIosComposerFileDropHost.shared.registerTestZone(
+            viewController: loadedVC,
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 80,
+            sink: RecordingSink()
+        )
+        defer { RaftIosComposerFileDropHost.shared.unregisterZone(zoneId: zoneId) }
+
+        XCTAssertEqual(hooked.count, 1)
+        let dropInteractions = loadedVC.view.interactions.filter { $0 is UIDropInteraction }
+        XCTAssertEqual(dropInteractions.count, 1)
     }
 }

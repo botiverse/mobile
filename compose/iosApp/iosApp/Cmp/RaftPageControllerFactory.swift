@@ -20,6 +20,11 @@ import shared
         RaftCmpIos.shared.hostCanvasColor = { RaftIosAppearanceHost.canvasColor }
         RaftIosPageOpenGate.log = { line in RaftIosDiagnosticsRecord("info", "RaftPageRouter", line) }
         RaftIosComposerFileDrop.log = { level, line in RaftIosDiagnosticsRecord(level, "RaftIosFileDrop", line) }
+        RaftIosComposerFileDropHost.shared.onViewControllerZoneRegistered = { viewController in
+            MainActor.assumeIsolated {
+                RaftIosComposerFileDrop.attach(to: viewController)
+            }
+        }
     }
 
     @objc(controllerForPageName:pageData:)
@@ -147,8 +152,6 @@ import shared
         container.attachContent(content) { event, data in
             page.sendEvent(event: event, dataJson: RaftPageControllerFactory.jsonText(data))
         }
-        // iPadOS / Designed-for-iPad on Mac file drag-and-drop onto active message composers (#proj-mobile:#787).
-        RaftIosComposerFileDrop.attach(to: page.viewController)
         // Full-page back swipe: Compose horizontal content reports back-direction consumption.
         container.raftBackSwipeContentProbe = { point in
             page.contentConsumesBackSwipe(x: Double(point.x), y: Double(point.y))

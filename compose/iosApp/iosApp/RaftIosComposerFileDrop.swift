@@ -45,7 +45,10 @@ enum RaftIosComposerFileDropClassifier {
 
         let hasFileURL = types.contains { $0.conforms(to: .fileURL) }
         if hasFileURL {
-            if let preferred = firstPreferredFileRepresentationType(identifiers: identifiers) {
+            if let preferred = firstPreferredFileRepresentationType(
+                identifiers: identifiers,
+                suggestedName: suggestedName
+            ) {
                 return .file(loadTypeIdentifier: preferred)
             }
             return .file(loadTypeIdentifier: UTType.item.identifier)
@@ -58,14 +61,38 @@ enum RaftIosComposerFileDropClassifier {
         return .ignore
     }
 
-    private static func firstPreferredFileRepresentationType(identifiers: [String]) -> String? {
-        // Prefer a concrete content/data type over generic `public.file-url` / `public.url` so
-        // `loadFileRepresentation` hands back the file itself (not a tiny file containing a URL).
+    private static func firstPreferredFileRepresentationType(
+        identifiers: [String],
+        suggestedName: String?
+    ) -> String? {
+        // Only consider real file content UTIs (`public.data` / `public.package`), ignoring
+        // non-content Finder/pasteboard metadata UTIs such as `com.apple.finder.node` or
+        // `com.apple.pasteboard.promised-file-url`.
+        var textFallback: String?
         for id in identifiers {
             guard let type = UTType(id) else { continue }
             if type == .fileURL || type == .url { continue }
             if type == .item || type == .content || type == .data { continue }
+            guard type.conforms(to: .data) || type.conforms(to: .package) else { continue }
+            if isInlineTextOnly(type) {
+                if textFallback == nil {
+                    textFallback = id
+                }
+                continue
+            }
             return id
+        }
+        // Only accept a generic plain-text/markup representation when the filename extension
+        // itself identifies a text document (e.g. `.txt`, `.md`, `.html`); otherwise fall back to
+        // `public.item` / `public.file-url` so Finder's filename/path string never shadows binary
+        // file contents.
+        if let textFallback,
+           let suggestedName,
+           case let ext = (suggestedName as NSString).pathExtension,
+           !ext.isEmpty,
+           let extType = UTType(filenameExtension: ext),
+           extType.conforms(to: .text) {
+            return textFallback
         }
         return nil
     }
@@ -177,10 +204,11 @@ enum RaftIosComposerFileDrop {
         return caches.appendingPathComponent(stagingParentRelativePath, isDirectory: true)
     }
 
-    /// Attaches one `UIDropInteraction` to [viewController]'s view (idempotent).
+    /// Attaches one `UIDropInteraction` to [viewController]'s already-loaded view (idempotent,
+    /// never forces `loadView()` prematurely).
     @MainActor
     static func attach(to viewController: UIViewController) {
-        guard let view = viewController.view else { return }
+        guard let view = viewController.viewIfLoaded else { return }
         let alreadyInstalled = view.interactions.contains { interaction in
             (interaction as? UIDropInteraction)?.delegate is RaftIosComposerFileDropInteraction
         }
@@ -235,7 +263,10 @@ enum RaftIosComposerFileDrop {
         usedNames: inout Set<String>,
         fileManager: FileManager = .default
     ) -> StageResult {
-        if RaftIosComposerFileDropClassifier.isRegularDirectory(at: sourceURL) {
+        // Resolve symlinks so symlinked folders are detected as `.folder` and symlinked files are
+        // copied as real regular files inside `DropStaging/` (never as symlinks pointing outside).
+        let resolvedSourceURL = sourceURL.resolvingSymlinksInPath()
+        if RaftIosComposerFileDropClassifier.isRegularDirectory(at: resolvedSourceURL) {
             return .folder
         }
         let baseName = RaftIosComposerFileDropClassifier.sanitizedFileName(
@@ -246,7 +277,7 @@ enum RaftIosComposerFileDrop {
         let fileName = RaftIosComposerFileDropClassifier.uniqueFileName(baseName, usedNames: &usedNames)
         let destination = stagingDirectory.appendingPathComponent(fileName, isDirectory: false)
         do {
-            try fileManager.copyItem(at: sourceURL, to: destination)
+            try fileManager.copyItem(at: resolvedSourceURL, to: destination)
             return .staged(destination)
         } catch {
             try? fileManager.removeItem(at: destination)
@@ -521,22 +552,24 @@ final class RaftIosComposerFileDropInteraction: NSObject, UIDropInteractionDeleg
         }
 
         group.notify(queue: .main) { [weak self] in
-            let result = collector.snapshot()
-            guard let vc = self?.viewController else {
-                try? FileManager.default.removeItem(at: stagingDir)
-                return
+            MainActor.assumeIsolated {
+                let result = collector.snapshot()
+                guard let vc = self?.viewController else {
+                    try? FileManager.default.removeItem(at: stagingDir)
+                    return
+                }
+                RaftIosComposerFileDrop.log?(
+                    "info",
+                    "deliver_drop files=\(result.filePaths.count) folders=\(result.folderCount)"
+                )
+                _ = RaftIosComposerFileDropHost.shared.deliverDrop(
+                    viewController: vc,
+                    zoneId: zoneId,
+                    filePaths: result.filePaths,
+                    folderCount: Int32(result.folderCount),
+                    stagingDirPath: stagingDir.path
+                )
             }
-            RaftIosComposerFileDrop.log?(
-                "info",
-                "deliver_drop files=\(result.filePaths.count) folders=\(result.folderCount)"
-            )
-            _ = RaftIosComposerFileDropHost.shared.deliverDrop(
-                viewController: vc,
-                zoneId: zoneId,
-                filePaths: result.filePaths,
-                folderCount: Int32(result.folderCount),
-                stagingDirPath: stagingDir.path
-            )
         }
     }
 

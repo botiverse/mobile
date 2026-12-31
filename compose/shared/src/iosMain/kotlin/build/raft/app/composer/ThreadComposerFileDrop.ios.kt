@@ -1,4 +1,4 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.experimental.ExperimentalNativeApi::class)
 
 package build.raft.app
 
@@ -13,6 +13,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.uikit.LocalUIViewController
+import kotlin.native.ref.WeakReference
 import platform.Foundation.NSFileManager
 import platform.UIKit.UIViewController
 
@@ -20,7 +21,7 @@ import platform.UIKit.UIViewController
 // Compose Multiplatform does not bridge UIKit UIDropInteraction into Modifier.dragAndDropTarget on
 // iOS, so each active ThreadComposerFileDropZone registers its live bounds in UIKit points (in its
 // hosting ComposeUIViewController's coordinate space) with RaftIosComposerFileDropHost. The native
-// UIDropInteraction attached to that UIViewController hit-tests drags, toggles the shared
+// UIDropInteraction attached on demand to that UIViewController hit-tests drags, toggles the shared
 // RaftComposerDropOverlay, copies dropped NSItemProvider files into a per-drop staging directory,
 // and delivers them through the shared ThreadComposerFileDrop / threadAttachmentDrop path.
 internal actual fun raftPlatformSupportsComposerFileDrop(): Boolean = true
@@ -39,6 +40,7 @@ internal actual fun raftPlatformComposerFileDropModifier(
     val density = LocalDensity.current.density
     val currentOnDropFiles by rememberUpdatedState(onDropFiles)
     val zoneId = remember { RaftIosComposerFileDropHost.nextZoneId() }
+    val lastBounds = remember(viewController) { DoubleArray(4) }
 
     DisposableEffect(viewController, zoneId, state) {
         RaftIosComposerFileDropHost.registerZone(
@@ -46,6 +48,10 @@ internal actual fun raftPlatformComposerFileDropModifier(
             zoneId = zoneId,
             state = state,
             onDropFiles = { drop -> currentOnDropFiles(drop) },
+            left = lastBounds[0],
+            top = lastBounds[1],
+            right = lastBounds[2],
+            bottom = lastBounds[3],
         )
         onDispose {
             RaftIosComposerFileDropHost.unregisterZone(zoneId)
@@ -55,16 +61,28 @@ internal actual fun raftPlatformComposerFileDropModifier(
 
     return Modifier.onGloballyPositioned { coordinates ->
         if (!coordinates.isAttached || density <= 0f) {
+            lastBounds[0] = 0.0
+            lastBounds[1] = 0.0
+            lastBounds[2] = 0.0
+            lastBounds[3] = 0.0
             RaftIosComposerFileDropHost.updateZoneBounds(zoneId, 0.0, 0.0, 0.0, 0.0)
             return@onGloballyPositioned
         }
         val rect = coordinates.boundsInRoot()
+        val left = rect.left.toDouble() / density.toDouble()
+        val top = rect.top.toDouble() / density.toDouble()
+        val right = rect.right.toDouble() / density.toDouble()
+        val bottom = rect.bottom.toDouble() / density.toDouble()
+        lastBounds[0] = left
+        lastBounds[1] = top
+        lastBounds[2] = right
+        lastBounds[3] = bottom
         RaftIosComposerFileDropHost.updateZoneBounds(
             zoneId = zoneId,
-            left = rect.left.toDouble() / density.toDouble(),
-            top = rect.top.toDouble() / density.toDouble(),
-            right = rect.right.toDouble() / density.toDouble(),
-            bottom = rect.bottom.toDouble() / density.toDouble(),
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
         )
     }
 }
@@ -78,12 +96,20 @@ interface RaftIosComposerFileDropTestSink {
 
 /**
  * Main-thread registry bridging active Compose [ThreadComposerFileDropZone] bounds on iOS/iPadOS
- * to the native UIKit `UIDropInteraction` attached to each `ComposeUIViewController`
- * (`RaftIosComposerFileDrop.swift`).
+ * to the native UIKit `UIDropInteraction` attached on demand to each hosting `UIViewController`
+ * (`RaftIosComposerFileDrop.swift`). Holds only weak references to `UIViewController` so disposed
+ * pages are never retained by this singleton.
  */
 object RaftIosComposerFileDropHost {
+    /**
+     * Installed once by the iOS host (`RaftPageControllerFactory.configureIfNeeded`) to attach
+     * `UIDropInteraction` lazily when a page first mounts an active composer drop zone (never
+     * forcing `UIViewController.view` to load before `viewDidLoad`).
+     */
+    var onViewControllerZoneRegistered: ((UIViewController) -> Unit)? = null
+
     private data class Zone(
-        val viewController: UIViewController,
+        val viewControllerRef: WeakReference<UIViewController>,
         val zoneId: String,
         val state: ThreadComposerFileDropState,
         val onDropFiles: (ThreadComposerFileDrop) -> Unit,
@@ -93,12 +119,18 @@ object RaftIosComposerFileDropHost {
         var bottom: Double = 0.0,
         val onHighlightOverride: ((Boolean) -> Unit)? = null,
     ) {
+        fun matches(viewController: UIViewController): Boolean = viewControllerRef.get() === viewController
+
         fun contains(x: Double, y: Double): Boolean =
             right > left && bottom > top && x >= left && x <= right && y >= top && y <= bottom
     }
 
     private var nextId = 0L
     private val zones = mutableListOf<Zone>()
+
+    private fun pruneDeadZones() {
+        zones.removeAll { it.viewControllerRef.get() == null }
+    }
 
     internal fun nextZoneId(): String = "ios-drop-zone-${++nextId}"
 
@@ -107,9 +139,25 @@ object RaftIosComposerFileDropHost {
         zoneId: String,
         state: ThreadComposerFileDropState,
         onDropFiles: (ThreadComposerFileDrop) -> Unit,
+        left: Double = 0.0,
+        top: Double = 0.0,
+        right: Double = 0.0,
+        bottom: Double = 0.0,
     ) {
+        pruneDeadZones()
         zones.removeAll { it.zoneId == zoneId }
-        zones += Zone(viewController = viewController, zoneId = zoneId, state = state, onDropFiles = onDropFiles)
+        zones +=
+            Zone(
+                viewControllerRef = WeakReference(viewController),
+                zoneId = zoneId,
+                state = state,
+                onDropFiles = onDropFiles,
+                left = left,
+                top = top,
+                right = right,
+                bottom = bottom,
+            )
+        onViewControllerZoneRegistered?.invoke(viewController)
     }
 
     internal fun updateZoneBounds(zoneId: String, left: Double, top: Double, right: Double, bottom: Double) {
@@ -129,11 +177,12 @@ object RaftIosComposerFileDropHost {
         bottom: Double,
         sink: RaftIosComposerFileDropTestSink,
     ): String {
+        pruneDeadZones()
         val zoneId = nextZoneId()
         val state = ThreadComposerFileDropState()
         zones +=
             Zone(
-                viewController = viewController,
+                viewControllerRef = WeakReference(viewController),
                 zoneId = zoneId,
                 state = state,
                 onDropFiles = { drop ->
@@ -149,22 +198,29 @@ object RaftIosComposerFileDropHost {
                 bottom = bottom,
                 onHighlightOverride = { dragging -> sink.onHighlightChanged(dragging) },
             )
+        onViewControllerZoneRegistered?.invoke(viewController)
         return zoneId
     }
 
     fun unregisterZone(zoneId: String) {
+        pruneDeadZones()
         zones.removeAll { it.zoneId == zoneId }
     }
 
-    fun hasActiveZones(viewController: UIViewController): Boolean =
-        zones.any { it.viewController === viewController && it.right > it.left && it.bottom > it.top }
+    fun hasActiveZones(viewController: UIViewController): Boolean {
+        pruneDeadZones()
+        return zones.any { it.matches(viewController) && it.right > it.left && it.bottom > it.top }
+    }
 
-    fun hitTestZoneId(viewController: UIViewController, x: Double, y: Double): String? =
-        zones.lastOrNull { it.viewController === viewController && it.contains(x, y) }?.zoneId
+    fun hitTestZoneId(viewController: UIViewController, x: Double, y: Double): String? {
+        pruneDeadZones()
+        return zones.lastOrNull { it.matches(viewController) && it.contains(x, y) }?.zoneId
+    }
 
     fun setHighlightedZone(viewController: UIViewController, zoneId: String?) {
+        pruneDeadZones()
         for (zone in zones) {
-            if (zone.viewController !== viewController) continue
+            if (!zone.matches(viewController)) continue
             val shouldHighlight = zoneId != null && zone.zoneId == zoneId
             val wasDragging = zone.state.dragging
             if (shouldHighlight) {
@@ -200,7 +256,7 @@ object RaftIosComposerFileDropHost {
                 NSFileManager.defaultManager.removeItemAtPath(path, null)
             }
         }
-        val zone = zones.firstOrNull { it.viewController === viewController && it.zoneId == zoneId }
+        val zone = zones.firstOrNull { it.matches(viewController) && it.zoneId == zoneId }
         if (zone == null) {
             cleanup()
             return false
