@@ -46,6 +46,7 @@ class ComputersParityUiTest {
         ownerUserId: String? = null,
         owner: SettingsComputerCreatorSnapshot? = null,
         upgradeRequest: SettingsComputerUpgradeRequestSnapshot? = null,
+        allowedUserIds: List<String>? = null,
     ) = SettingsComputerSnapshot(
         id = "m-1",
         name = "Studio",
@@ -61,6 +62,7 @@ class ComputersParityUiTest {
         canManage = true,
         ownerUserId = ownerUserId,
         owner = owner,
+        allowedUserIds = allowedUserIds,
     )
 
     private fun draining(vararg agents: String) =
@@ -156,6 +158,76 @@ class ComputersParityUiTest {
         onNodeWithText("Make public").performClick()
         waitForIdle()
         assertEquals(listOf("user-1", null), transfers)
+    }
+
+    @Test
+    fun ownerlessComputerWithAllowedUsersListReadsNoOwnerInsteadOfPublic() = runRobolectricComposeUiTest {
+        var allowedUserIds by androidx.compose.runtime.mutableStateOf<List<String>?>(null)
+        setContent {
+            val currentComputer = computer(allowedUserIds = allowedUserIds)
+            val row = currentComputer.toRaftComputerRow()
+            val detailModel =
+                raftComputerDetailModel(
+                    state = ScreenLoadState.Content(detail(currentComputer, canTransfer = true)),
+                    machineId = "m-1",
+                    targetServerId = null,
+                    currentServerId = "server-1",
+                )
+            RaftTheme(appearance = RaftAppearance.Light) {
+                RaftComputersTheme {
+                    androidx.compose.foundation.layout.Column {
+                        RaftComputerOwnerLine(owner = row.owner, hasAllowedUsersList = row.hasAllowedUsersList)
+                        RaftSettingsComputerDetailContent(
+                            model = detailModel,
+                            actionState = null,
+                            onRetry = {},
+                            onIntent = {},
+                            onOpenAgent = {},
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+        assertEquals(2, count("Public (no owner)"))
+        assertEquals(0, count("No owner"))
+
+        for (limitedList in listOf(emptyList(), listOf("user-9"))) {
+            allowedUserIds = limitedList
+            waitForIdle()
+            onNodeWithTag(RAFT_COMPUTER_OWNER_LABEL_TAG).assertIsDisplayed()
+            onNodeWithTag(RAFT_COMPUTER_OWNER_PUBLIC_TAG, useUnmergedTree = true).assertExists()
+            assertEquals(2, count("No owner"))
+            assertEquals(0, count("Public (no owner)"))
+        }
+    }
+
+    @Test
+    fun transferOwnerOnLimitedComputerSaysNoOwnerAndRemoveOwner() = runRobolectricComposeUiTest {
+        val transfers = mutableListOf<String?>()
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                RaftTransferComputerOwnerDialog(
+                    computerName = "Studio",
+                    ownerUserId = "user-2",
+                    candidates = listOf(RaftComputerOwnerCandidate("user-1", "Ann", isYou = true)),
+                    saving = false,
+                    failed = false,
+                    onTransfer = { transfers += it },
+                    onDismiss = {},
+                    hasAllowedUsersList = true,
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithText("Studio").assertIsDisplayed()
+        assertEquals(0, count("Public", substring = true))
+        onNodeWithText("No owner").performClick()
+        waitForIdle()
+        assertEquals(0, count("Make public"))
+        onNodeWithText("Remove owner").performClick()
+        waitForIdle()
+        assertEquals(listOf<String?>(null), transfers)
     }
 
     @Test

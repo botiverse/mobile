@@ -2927,7 +2927,7 @@ data class SettingsComputerSnapshot(
     val workerRuntimesTurnedOn: List<String>? = null,
     /** Whether this viewer may change [workerRuntimesTurnedOn] (the server's own decision). */
     val canChangeWorkerRuntimes: Boolean = false,
-    /** Who can change [workerRuntimesTurnedOn]: `"owner_or_admin"` or `"any_member"`; null when unknown. */
+    /** Who can change [workerRuntimesTurnedOn]: `"owner_or_admin"`, `"connector_or_admin"`, or legacy `"any_member"`; null when unknown. */
     val workerRuntimesChangeBy: String? = null,
     /**
      * Voice Worker capability (slock #18055, `MachineVoiceWorkerFields`): live machine state, true
@@ -2939,9 +2939,15 @@ data class SettingsComputerSnapshot(
     val codexRealtimeVoice: Boolean = false,
     /** Cloud Computer state (`MachineCloudStateFields`, slock #20235): `asleep`, `waking`, `error`, `running`, etc.; null when absent. */
     val cloudState: String? = null,
+    /** Computer allowed-users list (`MachinePlacementFields`, slock #20374): non-null (including `[]`) while a list limits this Computer. */
+    val allowedUserIds: List<String>? = null,
     /** Computer allowed-users placement hint (`MachinePlacementFields`, slock #19911): false when this Computer's list refuses the viewer. */
     val canPlaceAgents: Boolean = true
-)
+) {
+    /** True while a placement list limits this Computer (`allowedUserIds != null`, including empty `[]`). */
+    val hasAllowedUsersList: Boolean
+        get() = allowedUserIds != null
+}
 
 /**
  * Runtime detection status of a Computer (`machines[].runtimeDetection`, slock #16477 / task #1268).

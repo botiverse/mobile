@@ -6117,6 +6117,7 @@
     <string name="settings_computers_label_owner">所有者</string>
     <string name="settings_computers_owner_rack_label">所有者：%1$s</string>
     <string name="settings_computers_owner_public">公共（无所有者）</string>
+    <string name="settings_computers_owner_none">没有所有者</string>
     <string name="settings_computers_owner_transfer">转移所有者</string>
     <string name="settings_computers_owner_make_mine">设为我的</string>
     <string name="settings_computers_owner_make_mine_failed">没能把这台计算机设为你的，请重试。</string>
@@ -6129,7 +6130,6 @@
     <string name="settings_computers_owner_dialog_title">转移所有者</string>
     <string name="settings_computers_owner_dialog_description">Raft 会把一个人记录为 %1$s 的所有者。请选择是谁，或者将它设为公共、不设所有者。</string>
     <string name="settings_computers_owner_dialog_choice_person">此服务器中的一位成员</string>
-    <string name="settings_computers_owner_dialog_choice_public">公共（无所有者）</string>
     <string name="settings_computers_owner_dialog_person_label">成员</string>
     <string name="settings_computers_owner_dialog_person_placeholder">按名称搜索成员</string>
     <string name="settings_computers_owner_dialog_no_match">没有匹配的成员</string>
@@ -6137,6 +6137,7 @@
     <string name="settings_computers_owner_dialog_credentials">这台计算机上的 Claude、Codex 登录和 git 凭据仍然属于在这台计算机上登录的人。转移只会改变 Raft 记录的所有者。</string>
     <string name="settings_computers_owner_dialog_transfer_confirm">转移</string>
     <string name="settings_computers_owner_dialog_public_confirm">设为公开</string>
+    <string name="settings_computers_owner_dialog_no_owner_confirm">移除所有者</string>
     <string name="settings_computers_owner_dialog_saving">保存中…</string>
     <string name="settings_computers_owner_dialog_failed">所有者没有改变，请重试。</string>
     <string name="settings_computers_worker_runtimes_title">Worker 可用的运行时</string>
@@ -6144,6 +6145,7 @@
     <string name="settings_computers_worker_runtimes_none">这台 Computer 还没有报告任何运行时。</string>
     <string name="settings_computers_worker_runtimes_change_by_owner">@%1$s（这台 Computer 的所有者）或服务器的所有者、管理员可以更改此项。</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">这台 Computer 是公共的：此服务器的任何成员都可以更改此项。</string>
+    <string name="settings_computers_worker_runtimes_change_by_connector">这台 Computer 没有所有者：授权人或服务器的所有者、管理员可以更改此项。</string>
     <string name="settings_computers_worker_runtimes_save_failed">没能为 Worker 打开或关闭 %1$s，请重试。</string>
     <string name="settings_computers_handover_button">更换授权人</string>
     <string name="settings_computers_handover_dialog_title">更换这台 Computer 的授权人</string>

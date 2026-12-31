@@ -5896,6 +5896,7 @@
     <string name="settings_computers_label_owner">Propietario</string>
     <string name="settings_computers_owner_rack_label">Propietario: %1$s</string>
     <string name="settings_computers_owner_public">Pública (sin propietario)</string>
+    <string name="settings_computers_owner_none">Sin propietario</string>
     <string name="settings_computers_owner_transfer">Transferir propietario</string>
     <string name="settings_computers_owner_make_mine">Hacerla mía</string>
     <string name="settings_computers_owner_make_mine_failed">No se pudo hacer tuya esta computadora. Inténtalo de nuevo.</string>
@@ -5908,7 +5909,6 @@
     <string name="settings_computers_owner_dialog_title">Transferir propietario</string>
     <string name="settings_computers_owner_dialog_description">Raft registra a una persona como propietaria de %1$s. Elige quién, o hazla pública, sin propietario.</string>
     <string name="settings_computers_owner_dialog_choice_person">Una persona de este servidor</string>
-    <string name="settings_computers_owner_dialog_choice_public">Pública (sin propietario)</string>
     <string name="settings_computers_owner_dialog_person_label">Persona</string>
     <string name="settings_computers_owner_dialog_person_placeholder">Buscar miembros por nombre</string>
     <string name="settings_computers_owner_dialog_no_match">Nadie coincide</string>
@@ -5916,6 +5916,7 @@
     <string name="settings_computers_owner_dialog_credentials">Los inicios de sesión de Claude y Codex y las credenciales de git de esta computadora siguen siendo los de quien haya iniciado sesión en ella. Transferirla solo cambia a quién registra Raft como propietario.</string>
     <string name="settings_computers_owner_dialog_transfer_confirm">Transferir</string>
     <string name="settings_computers_owner_dialog_public_confirm">Hacer pública</string>
+    <string name="settings_computers_owner_dialog_no_owner_confirm">Quitar propietario</string>
     <string name="settings_computers_owner_dialog_saving">Guardando…</string>
     <string name="settings_computers_owner_dialog_failed">No se cambió el propietario. Inténtalo de nuevo.</string>
     <string name="settings_computers_worker_runtimes_title">Entornos para Workers</string>
@@ -5923,6 +5924,7 @@
     <string name="settings_computers_worker_runtimes_none">Esta Computer aún no informa ningún entorno.</string>
     <string name="settings_computers_worker_runtimes_change_by_owner">@%1$s, propietario de esta Computer, o un propietario o administrador del servidor puede cambiar esto.</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">Esta Computer es pública: cualquier miembro de este servidor puede cambiar esto.</string>
+    <string name="settings_computers_worker_runtimes_change_by_connector">Esta computadora no tiene propietario: pueden cambiar esto quien la vinculó o un propietario o administrador del servidor.</string>
     <string name="settings_computers_worker_runtimes_save_failed">No se pudo cambiar %1$s para Workers. Inténtalo de nuevo.</string>
     <string name="settings_computers_handover_button">Traspasar</string>
     <string name="settings_computers_handover_dialog_title">Traspasar esta computadora</string>

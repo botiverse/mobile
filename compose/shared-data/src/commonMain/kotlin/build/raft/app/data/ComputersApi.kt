@@ -1312,7 +1312,7 @@ sealed interface ComputerProcJobStopResult {
     val workerRuntimesTurnedOn: List<String>? = null,
     /** Whether this viewer may change [workerRuntimesTurnedOn] (the server's own decision). */
     val canChangeWorkerRuntimes: Boolean = false,
-    /** Who can change [workerRuntimesTurnedOn]: `"owner_or_admin"` or `"any_member"`; null when unknown. */
+    /** Who can change [workerRuntimesTurnedOn]: `"owner_or_admin"`, `"connector_or_admin"`, or legacy `"any_member"`; null when unknown. */
     val workerRuntimesChangeBy: String? = null,
     /**
      * Voice Worker capability (slock #18055, `MachineVoiceWorkerFields`): true while the server's
@@ -1334,6 +1334,13 @@ sealed interface ComputerProcJobStopResult {
      * Computer while `cloud_computer_v0` is on; absent (null) for every other machine and older servers.
      */
     val cloudState: String? = null,
+    /**
+     * Computer allowed-users list (`GET /api/servers/:id/machines` `allowedUserIds`,
+     * shared `MachinePlacementFields`, slock #20374): non-null (including an empty list `[]`)
+     * while a placement list limits this Computer, so an ownerless Computer says "No owner"
+     * rather than "Public (no owner)"; null when no list limits it or on older servers.
+     */
+    val allowedUserIds: List<String>? = null,
     /**
      * Computer allowed-users placement hint (`GET /api/servers/:id/machines` `canPlaceAgents`,
      * shared `MachinePlacementFields`, slock #19911): false only when this Computer's list keeps
@@ -1748,9 +1755,10 @@ private data class ComputerDto(
     // other machine, when `cloud_computer_v0` is off, and on older servers. Plain string so unknown future states
     // decode cleanly and read as none.
     val cloudState: String? = null,
-    // Computer allowed-users placement hint (slock #19911, packages/shared/src/computerPlacement.ts
-    // `MachinePlacementFields`, routes/servers.ts buildMachineList): `false` only when this Computer's
-    // list keeps the viewer from putting agents there; absent (null) everywhere else.
+    // Computer allowed-users placement fields (slock #19911 / #20374, packages/shared/src/computerPlacement.ts
+    // `MachinePlacementFields`, routes/servers.ts buildMachineList): `allowedUserIds` is present (including `[]`)
+    // whenever a list limits this Computer; `canPlaceAgents` is `false` only when the list refuses the viewer.
+    val allowedUserIds: List<String>? = null,
     val canPlaceAgents: Boolean? = null
 )
 
@@ -2137,14 +2145,19 @@ private fun ComputerDto.toSummary(): ComputerSummary? {
         workerRuntimesTurnedOn =
             workerRuntimesTurnedOn?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
         canChangeWorkerRuntimes = canChangeWorkerRuntimes,
-        workerRuntimesChangeBy =
-            workerRuntimesChangeBy?.trim()?.takeIf { it == "owner_or_admin" || it == "any_member" },
+        workerRuntimesChangeBy = normalizeWorkerRuntimesChangeBy(workerRuntimesChangeBy),
         voiceWorker = voiceWorker == true,
         codexRealtimeVoice = codexRealtimeVoice == true,
         cloudState = cloudState?.trim()?.takeIf { it.isNotBlank() },
+        allowedUserIds = allowedUserIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
         canPlaceAgents = canPlaceAgents != false
     )
 }
+
+internal fun normalizeWorkerRuntimesChangeBy(raw: String?): String? =
+    raw?.trim()?.takeIf {
+        it == "owner_or_admin" || it == "connector_or_admin" || it == "any_member"
+    }
 
 private fun MachineRenameDto.toSummary(): ComputerSummary? {
     if (id.isBlank() || name.isBlank()) return null

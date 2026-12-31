@@ -5896,6 +5896,7 @@
     <string name="settings_computers_label_owner">Владелец</string>
     <string name="settings_computers_owner_rack_label">Владелец: %1$s</string>
     <string name="settings_computers_owner_public">Общий (без владельца)</string>
+    <string name="settings_computers_owner_none">Без владельца</string>
     <string name="settings_computers_owner_transfer">Передать владение</string>
     <string name="settings_computers_owner_make_mine">Сделать своим</string>
     <string name="settings_computers_owner_make_mine_failed">Не удалось сделать этот компьютер вашим. Попробуйте ещё раз.</string>
@@ -5908,7 +5909,6 @@
     <string name="settings_computers_owner_dialog_title">Передать владение</string>
     <string name="settings_computers_owner_dialog_description">Raft записывает одного человека владельцем компьютера %1$s. Выберите, кого именно, или сделайте его общим, без владельца.</string>
     <string name="settings_computers_owner_dialog_choice_person">Участник этого сервера</string>
-    <string name="settings_computers_owner_dialog_choice_public">Общий (без владельца)</string>
     <string name="settings_computers_owner_dialog_person_label">Участник</string>
     <string name="settings_computers_owner_dialog_person_placeholder">Искать участников по имени</string>
     <string name="settings_computers_owner_dialog_no_match">Никто не найден</string>
@@ -5916,6 +5916,7 @@
     <string name="settings_computers_owner_dialog_credentials">Входы в Claude и Codex и учётные данные git на этом компьютере остаются за тем, кто на нём вошёл. Передача меняет только то, кого Raft записывает владельцем.</string>
     <string name="settings_computers_owner_dialog_transfer_confirm">Передать</string>
     <string name="settings_computers_owner_dialog_public_confirm">Сделать общим</string>
+    <string name="settings_computers_owner_dialog_no_owner_confirm">Убрать владельца</string>
     <string name="settings_computers_owner_dialog_saving">Сохранение…</string>
     <string name="settings_computers_owner_dialog_failed">Владелец не изменился. Попробуйте ещё раз.</string>
     <string name="settings_computers_worker_runtimes_title">Среды для Workers</string>
@@ -5923,6 +5924,7 @@
     <string name="settings_computers_worker_runtimes_none">Этот Computer ещё не сообщил ни об одной среде.</string>
     <string name="settings_computers_worker_runtimes_change_by_owner">Изменять это могут @%1$s (владелец этого Computer), а также владелец или администратор сервера.</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">Этот Computer публичный: изменять это может любой участник сервера.</string>
+    <string name="settings_computers_worker_runtimes_change_by_connector">У этого компьютера нет владельца: изменить это может тот, кто его подключил, а также владелец или администратор сервера.</string>
     <string name="settings_computers_worker_runtimes_save_failed">Не удалось изменить %1$s для Workers. Попробуйте ещё раз.</string>
     <string name="settings_computers_handover_button">Передать</string>
     <string name="settings_computers_handover_dialog_title">Передать этот компьютер</string>

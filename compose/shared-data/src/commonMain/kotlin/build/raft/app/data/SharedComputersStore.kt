@@ -280,6 +280,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                                     ?: it.owner?.name?.takeIf(String::isNotBlank)
                             },
                         isPublic = it.ownerUserId.isNullOrBlank(),
+                        hasAllowedUsersList = it.allowedUserIds != null,
                         readiness = it.readiness,
                         runtimeDetectionPending = it.runtimeDetection?.status == SettingsComputerRuntimeDetectionStatus.Pending,
                         offlineObservedAtMs = slice.offlineObservedAtMs[it.id],
@@ -868,8 +869,9 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                                         ?: if (machine.workerRuntimesTurnedOn == null) previous?.workerRuntimesChangeBy else null
                                 // Note: `voiceWorker` is live capability state emitted on sync rows by `buildMachineList`
                                 // (slock #18055), so it always takes `machine.voiceWorker` and is never carried over from `previous`;
-                                // `codexRealtimeVoice` (slock agentCodexRealtime.ts), `cloudState` (slock #20235), and
-                                // `canPlaceAgents` (slock #19911) are the same kind of live state and follow the same rule.
+                                // `codexRealtimeVoice` (slock agentCodexRealtime.ts), `cloudState` (slock #20235),
+                                // `allowedUserIds` (slock #20374), and `canPlaceAgents` (slock #19911) are the same kind of
+                                // live state and follow the same rule.
                             )
                         }
                 val kept = current.machines.filterNot { it.id in deletes }
@@ -1300,7 +1302,9 @@ private fun SharedComputersOwner.durableKey(serverId: String): RaftDurableSnapsh
     /** Worker v1 step 2 (slock #17011): runtimes turned on for Workers; null when absent on older servers. */
     val workerRuntimesTurnedOn: List<String>? = null,
     val canChangeWorkerRuntimes: Boolean = false,
-    val workerRuntimesChangeBy: String? = null
+    val workerRuntimesChangeBy: String? = null,
+    /** Computer allowed-users list (slock #20374): non-null (including `[]`) while a list limits this Computer. */
+    val allowedUserIds: List<String>? = null
 )
 
 @Serializable
@@ -1386,7 +1390,8 @@ private fun SharedComputersServerSlice.toDurableRecord(): RaftComputersDurableRe
                     refusedComputerVersion = machine.refusedComputerVersion,
                     workerRuntimesTurnedOn = machine.workerRuntimesTurnedOn,
                     canChangeWorkerRuntimes = machine.canChangeWorkerRuntimes,
-                    workerRuntimesChangeBy = machine.workerRuntimesChangeBy
+                    workerRuntimesChangeBy = machine.workerRuntimesChangeBy,
+                    allowedUserIds = machine.allowedUserIds
                 )
             },
         machineCount = machineCount,
@@ -1437,14 +1442,14 @@ private fun RaftComputersDurableRecord.toServerSlice(): SharedComputersServerSli
                     workerRuntimesTurnedOn =
                         machine.workerRuntimesTurnedOn?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
                     canChangeWorkerRuntimes = machine.canChangeWorkerRuntimes,
-                    workerRuntimesChangeBy =
-                        machine.workerRuntimesChangeBy?.trim()?.takeIf { it == "owner_or_admin" || it == "any_member" },
+                    workerRuntimesChangeBy = normalizeWorkerRuntimesChangeBy(machine.workerRuntimesChangeBy),
                     // Live capability state (slock #18055): never restored as true from durable cold cache.
                     voiceWorker = false,
                     // Same for Codex Realtime voice calls: a cold cache never offers a Call button.
                     codexRealtimeVoice = false,
                     // Live Cloud Computer state (slock #20235): never restored stale from cold cache.
                     cloudState = null,
+                    allowedUserIds = machine.allowedUserIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
                     // Live placement refusal hint (slock #19911): default allowed on cold cache until live refresh.
                     canPlaceAgents = true
                 )

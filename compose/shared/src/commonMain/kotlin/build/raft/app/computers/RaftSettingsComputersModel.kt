@@ -108,9 +108,11 @@ internal data class RaftComputerRowModel(
     val canViewRuntimeUsage: Boolean = false,
     /**
      * Computer owner v1 (web `ComputerOwnerLabel`): the recorded owner, "Owner: <name>"; null reads
-     * "Public (no owner)".
+     * "Public (no owner)" or "No owner" when [hasAllowedUsersList] is true (slock #20374).
      */
     val owner: RaftComputerCreatorModel? = null,
+    /** True while a placement list limits this Computer (`allowedUserIds != null`, including `[]`, slock #20374). */
+    val hasAllowedUsersList: Boolean = false,
     /** The machine logins that hold agents and need a step (server `attention`, slock #14602): the usage cells' "Verify" / "Sign in". */
     val loginSteps: List<ComputerLoginStep> = emptyList(),
     /** True when all Computers of this machine were revoked (server `revocation != null && !isComputer`, slock #16468). */
@@ -417,6 +419,7 @@ internal fun SettingsComputerSnapshot.toRaftComputerRow(nowMillis: Long? = null)
         memory = memoryStatus?.takeIf { online }?.toRaftComputerResourceMeter(warn = false),
         canViewRuntimeUsage = canViewRuntimeUsage,
         owner = raftComputerOwner(this),
+        hasAllowedUsersList = hasAllowedUsersList,
         updating = updating,
         restarting = restarting,
         loginSteps = loginSteps,
@@ -1087,8 +1090,10 @@ internal sealed interface RaftComputerDetailModel {
         val showsCreator: Boolean = snapshot.computer.isComputer,
         /** The human who attached it, opening their profile; null shows "No creator". */
         val creator: RaftComputerCreatorModel? = snapshot.computer.creator?.toRaftComputerCreator(),
-        /** Computer owner v1: the recorded owner, opening their profile; null shows "Public (no owner)". */
+        /** Computer owner v1: the recorded owner, opening their profile; null shows "Public (no owner)" or "No owner". */
         val owner: RaftComputerCreatorModel? = raftComputerOwner(snapshot.computer),
+        /** True while a placement list limits this Computer (`allowedUserIds != null`, including `[]`, slock #20374). */
+        val hasAllowedUsersList: Boolean = snapshot.computer.hasAllowedUsersList,
         /** Transfer owner (the current owner, a server owner/admin). */
         val canTransferOwner: Boolean = snapshot.canTransferOwner,
         /** Make it mine (whoever connected a Public Computer). */

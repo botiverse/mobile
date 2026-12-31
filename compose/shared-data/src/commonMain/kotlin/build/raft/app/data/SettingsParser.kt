@@ -614,6 +614,7 @@ private data class WireSettingsComputer(
     val sameMachineGroup: String? = null,
     val attention: JsonElement? = null,
     val readiness: JsonElement? = null,
+    val allowedUserIds: List<String>? = null,
 )
 
 fun parseSharedSettingsComputers(bodyText: String): SettingsComputersSnapshot? = runCatching {
@@ -650,6 +651,7 @@ private fun WireSettingsComputer.toSettingsComputerSnapshot(): SettingsComputerS
         serverNeedsAttention = parsedAttention?.let { it.count > 0 } ?: attention?.let(::computerServerNeedsAttention),
         attention = parsedAttention,
         readiness = parsedReadiness,
+        allowedUserIds = allowedUserIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
     )
 }
 

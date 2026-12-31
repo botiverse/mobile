@@ -31,8 +31,10 @@ data class AgentMigrationComputer(
     val runtimes: List<String> = emptyList(),
     /** Display name (else handle) of the Computer's owner (never creator) — shown muted beside others' computers. */
     val ownerName: String? = null,
-    /** True when this Computer has no owner (`ownerUserId == null`), showing "Public (no owner)" (slock #17656). */
+    /** True when this Computer has no owner (`ownerUserId == null`), showing "Public (no owner)" or "No owner" when [hasAllowedUsersList] is true (slock #17656 / #20374). */
     val isPublic: Boolean = false,
+    /** True when this Computer's placement is limited to a list (`allowedUserIds != null`, including `[]`, slock #20374). */
+    val hasAllowedUsersList: Boolean = false,
     /** Desktop "This device" pin/badge support (always false when not correlated to this device). */
     val isThisDevice: Boolean = false,
     /** Server `readiness` projection (`ComputerSummary.readiness`) for struck-through runtime marks. */

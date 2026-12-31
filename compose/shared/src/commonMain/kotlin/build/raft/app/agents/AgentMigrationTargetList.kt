@@ -587,6 +587,7 @@ internal fun rememberAgentMigrationTargetPickerModel(
     val infoCopy = rememberAgentMigrationTargetInfoCopy()
     val reasonCopy = rememberAgentMigrationTargetReasonCopy()
     val publicOwnerLabel = stringResource(Res.string.settings_computers_owner_public)
+    val noOwnerLabel = stringResource(Res.string.settings_computers_owner_none)
     val runtimeName = agentRuntime?.takeIf { it.isNotBlank() }?.let { observeRuntimeCatalogDisplayName(it) }.orEmpty()
     val agentRuntimeKey = agentRuntime?.trim()?.takeIf { it.isNotEmpty() }?.let(::agentMigrationRuntimeFilterKey)
 
@@ -665,7 +666,7 @@ internal fun rememberAgentMigrationTargetPickerModel(
                 }
             val owner =
                 when {
-                    computer.isPublic -> publicOwnerLabel
+                    computer.isPublic -> if (computer.hasAllowedUsersList) noOwnerLabel else publicOwnerLabel
                     computer.mine -> null
                     else -> computer.ownerName?.trim()?.takeIf { it.isNotEmpty() }
                 }
