@@ -166,6 +166,7 @@ class ActionCardQuestionModalCenteredUiTest {
         advance(50)
 
         // Page 1 -> auto-advance to Page 2 where Back and Answer appear in the centered footer.
+        onNodeWithTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG).assertDoesNotExist()
         onNodeWithText("Cancel").assertExists()
         onNodeWithText("Next").assertExists()
         onNodeWithText("Alpha").performSemanticsAction(SemanticsActions.OnClick)

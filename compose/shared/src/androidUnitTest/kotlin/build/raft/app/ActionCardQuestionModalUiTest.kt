@@ -1022,16 +1022,36 @@ class ActionCardQuestionModalUiTest {
         }
         advance(300)
 
+        // Before submitting, the phone sheet already keeps a non-zero polite live-region node
+        // mounted without a description so Android TalkBack retains it in the accessibility tree.
+        val announcementBefore =
+            onNodeWithTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+                .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+                .fetchSemanticsNode()
+        assertTrue(
+            announcementBefore.size.width > 0 && announcementBefore.size.height > 0,
+            "Phone live-region announcement node must have non-zero width and height",
+        )
+
         onNodeWithText("Plan 2").performClick()
         advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
         onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
-        // Phone sheet header draws only the Undo button (no visible "Submitted" text); a separate
-        // polite live-region node announces "Submitted" without altering the Undo button's label.
+        // Phone sheet header draws only the Undo button (no visible "Submitted" text); the
+        // always-mounted 1dp polite live-region node updates its description to "Submitted"
+        // without altering the Undo button's spoken label.
         onNodeWithText("Submitted").assertDoesNotExist()
-        onNodeWithTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG)
-            .assertExists()
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
-            .assertContentDescriptionEquals("Submitted")
+        val announcementWaiting =
+            onNodeWithTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+                .assertContentDescriptionEquals("Submitted")
+                .fetchSemanticsNode()
+        assertTrue(
+            announcementWaiting.size.width > 0 && announcementWaiting.size.height > 0,
+            "Phone live-region announcement node must keep non-zero width and height while waiting",
+        )
         onNodeWithText("Undo")
             .assertExists()
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.LiveRegion))
@@ -1041,10 +1061,14 @@ class ActionCardQuestionModalUiTest {
         assertTrue(undoBounds.bottom <= firstOptionBounds.top, "Undo row sits in the phone sheet's header above the options")
         assertTrue(kotlin.math.abs((undoBounds.top - titleBounds.top).value) < 24f, "Undo row aligns vertically with the phone sheet header title")
 
-        // No Submit button was in the header: tapping Undo immediately (< 500 ms) undoes right away.
+        // No Submit button was in the header: tapping Undo immediately (< 500 ms) undoes right away
+        // and clears the live-region description while keeping the node mounted.
         onNodeWithText("Undo").performClick()
         advance(50)
         onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(0)
+        onNodeWithTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG)
+            .assertExists()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
         onNodeWithText("Plan 2").assertIsEnabled().assertIsSelected()
         assertEquals(emptyList(), loneSubmitted)
 
