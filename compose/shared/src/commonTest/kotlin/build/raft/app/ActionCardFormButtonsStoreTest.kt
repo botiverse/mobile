@@ -83,7 +83,9 @@ class ActionCardFormButtonsStoreTest {
             assertEquals(actionCardFormButtonBusyKey("decide", "decline"), store.state.value.slice("m-1").busy)
             assertEquals("decline", actionCardFormButtonBusyValue(store.state.value.slice("m-1").busy, "decide"))
             assertEquals(
-                listOf(ExecuteActionFormBody("prepared_request_v1", mapOf("decision" to ActionCardFormValue.Text("decline")))),
+                listOf<ExecuteActionFormBody?>(
+                    ExecuteActionFormBody("prepared_request_v1", mapOf("decision" to ActionCardFormValue.Text("decline"))),
+                ),
                 submitted,
             )
 
@@ -192,7 +194,9 @@ class ActionCardFormButtonsStoreTest {
             assertEquals(ThreadActionCardSpecError.Failed("Try again"), failedDialog.error)
             assertNull(store.state.value.slice("m-c").error)
             assertEquals(
-                listOf(ExecuteActionFormBody("prepared_request_v1", mapOf("decision" to ActionCardFormValue.Text("confirm")))),
+                listOf<ExecuteActionFormBody?>(
+                    ExecuteActionFormBody("prepared_request_v1", mapOf("decision" to ActionCardFormValue.Text("confirm"))),
+                ),
                 submitted,
             )
 

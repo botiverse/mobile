@@ -413,7 +413,9 @@ class ActionCardFormButtonsUiTest {
                 onNodeWithTag(ACTION_CARD_FORM_BUTTON_CONFIRM_SUBMIT_TAG, useUnmergedTree = true).performClick()
                 waitForIdle()
                 assertEquals(
-                    listOf(ExecuteActionFormBody("prepared_request_v1", mapOf("decision" to ActionCardFormValue.Text("confirm")))),
+                    listOf<ExecuteActionFormBody?>(
+                        ExecuteActionFormBody("prepared_request_v1", mapOf("decision" to ActionCardFormValue.Text("confirm"))),
+                    ),
                     submitted,
                 )
             } finally {
