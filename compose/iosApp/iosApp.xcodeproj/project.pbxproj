@@ -19,6 +19,9 @@
 		A47400030000000000000001 /* RaftIosSideActionItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = A47400040000000000000001 /* RaftIosSideActionItems.swift */; };
 		A47400050000000000000001 /* RaftIosSideActionItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = A47400040000000000000001 /* RaftIosSideActionItems.swift */; };
 		A62600010000000000000001 /* RaftIosComposerPasteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A62600020000000000000001 /* RaftIosComposerPasteTests.swift */; };
+		A78700010000000000000001 /* RaftIosComposerFileDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78700020000000000000001 /* RaftIosComposerFileDrop.swift */; };
+		A78700030000000000000001 /* RaftIosComposerFileDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78700020000000000000001 /* RaftIosComposerFileDrop.swift */; };
+		A78700040000000000000001 /* RaftIosComposerFileDropTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78700050000000000000001 /* RaftIosComposerFileDropTests.swift */; };
 		A47400060000000000000001 /* RaftIosSideActionItemsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A47400070000000000000001 /* RaftIosSideActionItemsTests.swift */; };
 		0474A3F329F6A41000F43E31 /* UINavigationController+FDFullscreenPopGesture.m in Sources */ = {isa = PBXBuildFile; fileRef = 0474A3F229F6A41000F43E31 /* UINavigationController+FDFullscreenPopGesture.m */; };
 		04E32B3E29F01975000A6BC5 /* RaftPageRouter.m in Sources */ = {isa = PBXBuildFile; fileRef = 04E32B3D29F01975000A6BC5 /* RaftPageRouter.m */; };
@@ -186,6 +189,8 @@
 		A47400020000000000000001 /* RaftIosSideActionHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosSideActionHost.swift; sourceTree = "<group>"; };
 		A47400040000000000000001 /* RaftIosSideActionItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosSideActionItems.swift; sourceTree = "<group>"; };
 		A62600020000000000000001 /* RaftIosComposerPasteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosComposerPasteTests.swift; sourceTree = "<group>"; };
+		A78700020000000000000001 /* RaftIosComposerFileDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosComposerFileDrop.swift; sourceTree = "<group>"; };
+		A78700050000000000000001 /* RaftIosComposerFileDropTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosComposerFileDropTests.swift; sourceTree = "<group>"; };
 		A47400070000000000000001 /* RaftIosSideActionItemsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosSideActionItemsTests.swift; sourceTree = "<group>"; };
 		0423580F44476A8BFD9068C7 /* Pods-iosApp-iosAppTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iosApp-iosAppTests.debug.xcconfig"; path = "Target Support Files/Pods-iosApp-iosAppTests/Pods-iosApp-iosAppTests.debug.xcconfig"; sourceTree = "<group>"; };
 		0474A3F129F6A41000F43E31 /* UINavigationController+FDFullscreenPopGesture.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "UINavigationController+FDFullscreenPopGesture.h"; sourceTree = "<group>"; };
@@ -512,6 +517,7 @@
 				A35100020000000000000001 /* RaftIosToastOverlayHost.swift */,
 				A35100020000000000000003 /* RaftIosToastOverlayWindow.swift */,
 				A47300020000000000000001 /* RaftIosImagePaste.swift */,
+				A78700020000000000000001 /* RaftIosComposerFileDrop.swift */,
 				A48800020000000000000001 /* RaftIosVlcVideoPlayer.swift */,
 				A48800020000000000000003 /* RaftIosVlcEngine.h */,
 				A48800020000000000000002 /* RaftIosVlcEngine.m */,
@@ -571,6 +577,7 @@
 				A54200020000000000000002 /* RaftIosNativeMenuTouchGuardTests.swift */,
 				A54300020000000000000002 /* RaftIosDisplayLinkJankTrackerTests.swift */,
 				A62600020000000000000001 /* RaftIosComposerPasteTests.swift */,
+				A78700050000000000000001 /* RaftIosComposerFileDropTests.swift */,
 				A35100020000000000000002 /* RaftIosToastOverlayTests.swift */,
 				A42700020000000000000001 /* RaftAdaptiveEditorSnapshotTests.m */,
 				J0NY00020000000000000001 /* RaftShareControllerFailureReasonTests.m */,
@@ -1067,6 +1074,7 @@
 				A35100010000000000000001 /* RaftIosToastOverlayHost.swift in Sources */,
 				A35100010000000000000003 /* RaftIosToastOverlayWindow.swift in Sources */,
 				A47300010000000000000001 /* RaftIosImagePaste.swift in Sources */,
+				A78700010000000000000001 /* RaftIosComposerFileDrop.swift in Sources */,
 				A48800010000000000000001 /* RaftIosVlcVideoPlayer.swift in Sources */,
 				A48800010000000000000002 /* RaftIosVlcEngine.m in Sources */,
 				A59700010000000000000001 /* RaftIosVideoSpeed.swift in Sources */,
@@ -1123,6 +1131,8 @@
 				A54300010000000000000005 /* RaftIosFrameMetricsSessions.swift in Sources */,
 				A54300010000000000000003 /* RaftIosDisplayLinkJankTrackerTests.swift in Sources */,
 				A62600010000000000000001 /* RaftIosComposerPasteTests.swift in Sources */,
+				A78700030000000000000001 /* RaftIosComposerFileDrop.swift in Sources */,
+				A78700040000000000000001 /* RaftIosComposerFileDropTests.swift in Sources */,
 				A35100010000000000000004 /* RaftIosToastOverlayWindow.swift in Sources */,
 				A35100010000000000000002 /* RaftIosToastOverlayTests.swift in Sources */,
 				J0NY00010000000000000001 /* RaftShareControllerFailureReasonTests.m in Sources */,

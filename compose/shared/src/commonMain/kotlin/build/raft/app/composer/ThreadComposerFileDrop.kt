@@ -83,7 +83,7 @@ internal fun threadComposerDragMimeTypeIsFile(mimeType: String): Boolean {
 private val ThreadComposerTextDragMimeTypes =
     setOf("text/plain", "text/html", "text/uri-list", "text/vnd.android.intent")
 
-/** Whether this platform delivers external file drags to the composer (iOS: not yet). */
+/** Whether this platform delivers external file drags to the composer. */
 internal expect fun raftPlatformSupportsComposerFileDrop(): Boolean
 
 /** Whether [event] carries files (checked when a drag starts, before anything can be read). */
@@ -95,6 +95,45 @@ internal expect fun raftDragAndDropEventHasFiles(event: DragAndDropEvent): Boole
  */
 @Composable
 internal expect fun rememberRaftComposerFileDropReader(): (DragAndDropEvent) -> ThreadComposerFileDrop?
+
+/**
+ * Platform drop target modifier for an active [ThreadComposerFileDropZone]. Android and Desktop
+ * use Compose's [dragAndDropTarget] ([raftDragAndDropTargetComposerFileDropModifier]); iOS registers
+ * the zone's live bounds with the host `UIDropInteraction` bridge (`RaftIosComposerFileDrop`).
+ */
+@Composable
+internal expect fun raftPlatformComposerFileDropModifier(
+    state: ThreadComposerFileDropState,
+    onDropFiles: (ThreadComposerFileDrop) -> Unit,
+): Modifier
+
+/** Compose `dragAndDropTarget` implementation shared by Android and Desktop. */
+@Composable
+internal fun raftDragAndDropTargetComposerFileDropModifier(
+    state: ThreadComposerFileDropState,
+    onDropFiles: (ThreadComposerFileDrop) -> Unit,
+): Modifier {
+    val reader = rememberRaftComposerFileDropReader()
+    val currentReader by rememberUpdatedState(reader)
+    val currentOnDropFiles by rememberUpdatedState(onDropFiles)
+    val dropTarget =
+        remember(state) {
+            object : DragAndDropTarget {
+                override fun onDrop(event: DragAndDropEvent): Boolean =
+                    state.onDropped(runCatching { currentReader(event) }.getOrNull(), currentOnDropFiles)
+
+                override fun onEntered(event: DragAndDropEvent) = state.onDragEntered()
+
+                override fun onExited(event: DragAndDropEvent) = state.onDragLeft()
+
+                override fun onEnded(event: DragAndDropEvent) = state.onDragLeft()
+            }
+        }
+    return Modifier.dragAndDropTarget(
+        shouldStartDragAndDrop = { event -> runCatching { raftDragAndDropEventHasFiles(event) }.getOrDefault(false) },
+        target = dropTarget,
+    )
+}
 
 /** Whether files are being dragged over the composer; the drop target drives it. */
 @Stable
@@ -141,26 +180,7 @@ internal fun ThreadComposerFileDropZone(
     LaunchedEffect(active) { if (!active) state.onDragLeft() }
     val target =
         if (active) {
-            val reader = rememberRaftComposerFileDropReader()
-            val currentReader by rememberUpdatedState(reader)
-            val currentOnDropFiles by rememberUpdatedState(onDropFiles)
-            val dropTarget =
-                remember(state) {
-                    object : DragAndDropTarget {
-                        override fun onDrop(event: DragAndDropEvent): Boolean =
-                            state.onDropped(runCatching { currentReader(event) }.getOrNull(), currentOnDropFiles)
-
-                        override fun onEntered(event: DragAndDropEvent) = state.onDragEntered()
-
-                        override fun onExited(event: DragAndDropEvent) = state.onDragLeft()
-
-                        override fun onEnded(event: DragAndDropEvent) = state.onDragLeft()
-                    }
-                }
-            Modifier.dragAndDropTarget(
-                shouldStartDragAndDrop = { event -> runCatching { raftDragAndDropEventHasFiles(event) }.getOrDefault(false) },
-                target = dropTarget,
-            )
+            raftPlatformComposerFileDropModifier(state = state, onDropFiles = onDropFiles)
         } else {
             Modifier
         }

@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.provider.DocumentsContract
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.platform.LocalContext
@@ -28,6 +29,12 @@ internal actual fun rememberRaftComposerFileDropReader(): (DragAndDropEvent) -> 
     val context = LocalContext.current
     return remember(context) { { event -> raftAndroidComposerFileDrop(context, event) } }
 }
+
+@Composable
+internal actual fun raftPlatformComposerFileDropModifier(
+    state: ThreadComposerFileDropState,
+    onDropFiles: (ThreadComposerFileDrop) -> Unit,
+): Modifier = raftDragAndDropTargetComposerFileDropModifier(state = state, onDropFiles = onDropFiles)
 
 private fun raftAndroidComposerFileDrop(context: Context, event: DragAndDropEvent): ThreadComposerFileDrop? {
     val dragEvent = event.toAndroidDragEvent()

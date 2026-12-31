@@ -2,6 +2,7 @@ package build.raft.app
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.awtTransferable
 import java.awt.datatransfer.DataFlavor
@@ -20,6 +21,12 @@ internal actual fun raftDragAndDropEventHasFiles(event: DragAndDropEvent): Boole
 @Composable
 internal actual fun rememberRaftComposerFileDropReader(): (DragAndDropEvent) -> ThreadComposerFileDrop? =
     { event -> raftDesktopComposerFileDrop(event.awtTransferable) }
+
+@Composable
+internal actual fun raftPlatformComposerFileDropModifier(
+    state: ThreadComposerFileDropState,
+    onDropFiles: (ThreadComposerFileDrop) -> Unit,
+): Modifier = raftDragAndDropTargetComposerFileDropModifier(state = state, onDropFiles = onDropFiles)
 
 /** The dropped file list of [transferable]; null when it has none. */
 internal fun raftDesktopComposerFileDrop(transferable: Transferable): ThreadComposerFileDrop? {

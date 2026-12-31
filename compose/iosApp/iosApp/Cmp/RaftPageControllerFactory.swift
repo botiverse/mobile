@@ -19,6 +19,8 @@ import shared
         // keeps the other mode's canvas (RaftIosAppearanceHost.canvasColor).
         RaftCmpIos.shared.hostCanvasColor = { RaftIosAppearanceHost.canvasColor }
         RaftIosPageOpenGate.log = { line in RaftIosDiagnosticsRecord("info", "RaftPageRouter", line) }
+        RaftIosComposerFileDrop.log = { level, line in RaftIosDiagnosticsRecord(level, "RaftIosFileDrop", line) }
+        RaftIosComposerFileDrop.installHostHooks()
     }
 
     @objc(controllerForPageName:pageData:)
@@ -156,6 +158,7 @@ import shared
         }
         // Covered (a native push, a full-screen presentation): the page closes its overlays.
         container.raftPageWillBeCoveredHook = {
+            RaftIosComposerFileDrop.clearHighlight(for: page.viewController)
             page.pageWillBeCovered()
         }
         // Scene-level toast overlay: bind to the hosting UIWindowScene (lazily registering the
