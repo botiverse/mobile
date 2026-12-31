@@ -3,6 +3,7 @@ type: fixed
 area: chat
 platforms: [ios]
 rollout: full
+pull_request: 7296
 ---
 
 ## zh-CN
