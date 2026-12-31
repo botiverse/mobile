@@ -209,7 +209,7 @@ internal fun ThreadActionCard.actionCardSpecStatus(): RaftActionCardStatus =
     when {
         isExecuted -> RaftActionCardStatus.Executed
         isDeclined -> RaftActionCardStatus.Declined
-        isClosed -> RaftActionCardStatus.Closed
+        isClosed || isUnrunnablePreparedRequest -> RaftActionCardStatus.Closed
         isExpired -> RaftActionCardStatus.Expired
         isHandled -> RaftActionCardStatus.Handled
         isWithdrawn -> RaftActionCardStatus.Withdrawn
@@ -266,7 +266,7 @@ internal fun ThreadActionCard.actionCardExpiredLine(
     requesterName: String?,
     formatDate: (String) -> String?,
 ): ActionCardExpiredLine? {
-    if (!isExpired || type.equals(QuestionAskActionCardType, ignoreCase = true)) return null
+    if (!isExpired || isUnrunnablePreparedRequest || type.equals(QuestionAskActionCardType, ignoreCase = true)) return null
     val requester = requesterUserId
     if (requester != null && ActionCardExpiryExemptTypes.any { it.equals(type, ignoreCase = true) }) return ActionCardExpiredLine.PersonRequest
     val at = expiresAt?.trim()?.takeIf { it.isNotBlank() } ?: return null

@@ -366,12 +366,17 @@ private fun canSkipReactiveActionCardProjection(
     if ((existingMetadata["actionCard.seatOutcome"] != null) != (incomingSeatOutcome != null)) return false
     val incomingCardObj = (incoming["presentation"] as? JsonObject)?.get("card") as? JsonObject
     val incomingResult = incoming["result"]?.takeIf { it !is JsonNull }
+    val incomingResultObj = incomingResult as? JsonObject
+    if (existingMetadata["actionCard.resultKind"] != incomingResultObj?.nonBlankString("kind")) return false
+    if (existingMetadata["actionCard.resultOutcome"] != incomingResultObj?.nonBlankString("outcome")) return false
+    if (existingMetadata["actionCard.resultNote"] != incomingResultObj?.nonBlankString("note")) return false
     val incomingHasResult = (incomingCardObj?.get("result")?.takeIf { it !is JsonNull } != null) || incomingResult != null
     val existingHasResult =
         existing.threadActionCard()?.presentationCard?.result != null ||
             existingMetadata["actionCard.resultKind"] != null ||
             existingMetadata["actionCard.resultId"] != null ||
-            existingMetadata["actionCard.resultOutcome"] != null
+            existingMetadata["actionCard.resultOutcome"] != null ||
+            existingMetadata["actionCard.resultNote"] != null
     return incomingHasResult == existingHasResult
 }
 

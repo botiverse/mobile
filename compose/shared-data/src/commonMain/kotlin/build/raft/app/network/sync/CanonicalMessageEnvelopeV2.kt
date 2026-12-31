@@ -279,8 +279,9 @@ data class CanonicalActionCardResultV2(
     /** Manifest v10: `agent-migration-batch` batch id and state (`running`, `completed`, `stopped_on_failure`, `cancelled`). */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val batchId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val state: String? = null,
-    /** Manifest v10: `prepared-request` outcome (`approved` / `declined`). */
+    /** Manifest v10: `prepared-request` outcome (`approved` / `declined` / `changed_since_prepared`) and optional note (`slock#20373`). */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val outcome: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val note: String? = null,
 )
 
 /** The schema 6 result keys: always in the bytes (`null` / `[]` when the kind does not use them). */
@@ -293,7 +294,7 @@ data class CanonicalActionCardResultV2(
     "mode", "requestId", "grantId", "mcpServerId", "serverId", "agentId", "agentName", "clientId", "clientKey",
     "clientName", "ownerAgentId", "ownerAgentName", "returnUrl", "homepageUrl", "agentManifestUrl", "setupUrl",
     "setupDescription", "scopes", "unsafeDemoUrlOverride", "ticketId", "reference", "source",
-    "targetMachineId", "addresses", "batchId", "state", "outcome",
+    "targetMachineId", "addresses", "batchId", "state", "outcome", "note",
 )
 
 /**
@@ -323,7 +324,7 @@ data class CanonicalActionCardResultV2(
     "agent-migration" to setOf("kind", "targetMachineId"),
     "external-invites" to setOf("kind", "addresses"),
     "agent-migration-batch" to setOf("kind", "batchId", "state"),
-    "prepared-request" to setOf("kind", "outcome"),
+    "prepared-request" to setOf("kind", "outcome", "note"),
 )
 
 /** Forwarded author snapshot (`id` is additive Manifest v10 for unified member-directory avatar projection). */

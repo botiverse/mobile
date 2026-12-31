@@ -640,6 +640,7 @@ import kotlinx.serialization.json.jsonObject
             batchId = optStr("batchId", incoming.batchId, sameKind?.batchId),
             state = optStr("state", incoming.resultBatchState, sameKind?.state),
             outcome = optStr("outcome", incoming.resultOutcome, sameKind?.outcome),
+            note = optStr("note", incoming.resultNote, sameKind?.note),
         )
     }
 

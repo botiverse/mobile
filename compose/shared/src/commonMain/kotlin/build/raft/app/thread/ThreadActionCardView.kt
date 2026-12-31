@@ -80,7 +80,7 @@ internal fun ThreadActionCardView(
         when {
             card.isExecuted -> stringResource(Res.string.common_done)
             card.isDeclined -> stringResource(Res.string.thread_action_card_status_declined)
-            card.isClosed -> stringResource(Res.string.thread_action_card_status_closed)
+            card.isClosed || card.isUnrunnablePreparedRequest -> stringResource(Res.string.thread_action_card_status_closed)
             card.isExpired -> stringResource(Res.string.thread_action_card_status_expired)
             card.isHandled -> stringResource(Res.string.action_card_question_status_handled)
             card.isWithdrawn -> stringResource(Res.string.thread_action_card_status_withdrawn)

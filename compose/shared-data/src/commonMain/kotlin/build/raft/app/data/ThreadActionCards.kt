@@ -86,8 +86,10 @@ private val threadActionCardJson = Json {
      */
     val executedByUserId: String? = null,
     val resultKind: String? = null,
-    /** `prepared-request` result (`outcome: "declined"` / `"approved"`, slock `isDeclinedActionCard`). */
+    /** `prepared-request` result (`outcome: "declined"` / `"approved"` / `"changed_since_prepared"`, slock `isDeclinedActionCard`). */
     val resultOutcome: String? = null,
+    /** `prepared-request` result `note` (`"agent_archived"`, `"agent_name_taken"`, `"not_running"`, slock #20373). */
+    val resultNote: String? = null,
     val resultId: String? = null,
     /** `agent-migration` result: the target computer id the agent started moving to. */
     val resultTargetMachineId: String? = null,
@@ -314,6 +316,21 @@ private val threadActionCardJson = Json {
     /** Wire `expired`: past its deadline without running (a 30-day card, a question, a seat request). */
     val isExpired: Boolean
         get() = state.equals("expired", ignoreCase = true) && !isClosed && !isDeclined
+
+    /**
+     * Wire `expired` on a `request:prepare` card that can never run as prepared (slock #20373:
+     * `result.kind = "prepared-request"`, `result.outcome = "changed_since_prepared"`, and a
+     * non-blank `result.note` such as `agent_archived` or `agent_name_taken`). Drawn with Closed
+     * status instead of Expired while leaving [isClosed] false so it does not render a "Closed by"
+     * line and instead surfaces the server's `presentation.card.result` reason directly.
+     */
+    val isUnrunnablePreparedRequest: Boolean
+        get() =
+            isPreparedRequestAction &&
+                isExpired &&
+                resultKind.equals("prepared-request", ignoreCase = true) &&
+                resultOutcome.equals("changed_since_prepared", ignoreCase = true) &&
+                !resultNote.isNullOrBlank()
 
     /**
      * Wire `withdrawn` (`raft action withdraw`): its agent took it back. Recognized generically by
@@ -1182,7 +1199,7 @@ private fun sanitizeWireActionCardResult(obj: JsonObject): JsonObject =
                 when (key) {
                     "kind", "id", "name", "channelId", "channelName", "clientId", "clientKey", "clientName",
                     "ownerAgentId", "ownerAgentName", "agentId", "mcpServerId", "targetMachineId",
-                    "ticketId", "source", "setupUrl", "batchId", "state", "outcome",
+                    "ticketId", "source", "setupUrl", "batchId", "state", "outcome", "note",
                     "runBy", "login", "loginClaimExpiresAt",
                     -> if (value is JsonPrimitive && value.isString) put(key, value)
                     "addedHumanIds", "addedAgentIds", "channelIds" -> value.wireStringListOrNull()?.let { put(key, it) }
@@ -1289,8 +1306,10 @@ private fun sanitizeWireActionCardPresentation(obj: JsonObject): JsonObject =
     /** `agent-migration-batch`: batch id and state (`running`, `completed`, `stopped_on_failure`, `cancelled`). */
     val batchId: String? = null,
     val state: String? = null,
-    /** `prepared-request` (RFC 085 §4.4): `"approved"` or `"declined"`. */
+    /** `prepared-request` (RFC 085 §4.4): `"approved"`, `"declined"`, `"success"`, `"unknown"`, or `"changed_since_prepared"`. */
     val outcome: String? = null,
+    /** `prepared-request` (slock #20373): optional note (`"agent_archived"`, `"agent_name_taken"`, `"not_running"`). */
+    val note: String? = null,
     /** `external-agent` (botiverse/slock #18640): who runs it, the channels it joined, where its login stands and until when. */
     val runBy: String? = null,
     val channelIds: List<String> = emptyList(),
@@ -1337,6 +1356,7 @@ private fun sanitizeWireActionCardPresentation(obj: JsonObject): JsonObject =
         executedByUserId = meta.executedByUserId?.takeIf { it.isNotBlank() },
         resultKind = meta.result?.kind?.takeIf { it.isNotBlank() },
         resultOutcome = meta.result?.outcome?.takeIf { it.isNotBlank() },
+        resultNote = meta.result?.note?.takeIf { it.isNotBlank() },
         resultTicketId = meta.result?.ticketId?.takeIf { it.isNotBlank() },
         resultSource = meta.result?.source?.takeIf { it.isNotBlank() },
         resultId = firstNonBlank(meta.result?.id, meta.result?.channelId, meta.result?.clientId, meta.result?.ownerAgentId, meta.result?.agentId),
@@ -1594,6 +1614,7 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         putString("executedByUserId", executedByUserId)
         putString("resultKind", resultKind)
         putString("resultOutcome", resultOutcome)
+        putString("resultNote", resultNote)
         putString("resultTicketId", resultTicketId)
         putString("resultSource", resultSource)
         putString("resultId", resultId)
@@ -1748,6 +1769,7 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         executedByUserId = metadata["${ActionCardMetadataPrefix}executedByUserId"]?.takeIf { it.isNotBlank() },
         resultKind = metadata["${ActionCardMetadataPrefix}resultKind"]?.takeIf { it.isNotBlank() },
         resultOutcome = metadata["${ActionCardMetadataPrefix}resultOutcome"]?.takeIf { it.isNotBlank() },
+        resultNote = metadata["${ActionCardMetadataPrefix}resultNote"]?.takeIf { it.isNotBlank() },
         resultTicketId = metadata["${ActionCardMetadataPrefix}resultTicketId"]?.takeIf { it.isNotBlank() },
         resultSource = metadata["${ActionCardMetadataPrefix}resultSource"]?.takeIf { it.isNotBlank() },
         resultId = metadata["${ActionCardMetadataPrefix}resultId"]?.takeIf { it.isNotBlank() },
