@@ -218,6 +218,30 @@ private fun ActionCardSpecForm.toJsonObject(): JsonObject =
             )
         }
         placement?.let { put("placement", it.wire) }
+        buttons?.let { list ->
+            put(
+                "buttons",
+                JsonArray(
+                    list.map { button ->
+                        buildJsonObject {
+                            put("value", button.value)
+                            button.quiet?.let { put("quiet", it) }
+                            button.confirm?.let { confirm ->
+                                put(
+                                    "confirm",
+                                    buildJsonObject {
+                                        put("title", confirm.title.toJsonObject())
+                                        put("lines", JsonArray(confirm.lines.map { it.toJsonObject() }))
+                                        confirm.destructive?.let { put("destructive", it) }
+                                    },
+                                )
+                            }
+                        }
+                    },
+                ),
+            )
+        }
+        buttonsNote?.let { put("buttonsNote", it.toJsonObject()) }
         put("fields", JsonArray(fields.map { it.toJsonObject() }))
     }
 

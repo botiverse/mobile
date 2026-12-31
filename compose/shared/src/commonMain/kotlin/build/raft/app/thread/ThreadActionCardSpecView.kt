@@ -327,7 +327,20 @@ internal fun actionCardAppMsg(key: String, text: String, displayLocale: String):
     ActionCardSpecMsg(key = key, text = mapOf("en" to text, displayLocale to text))
 
 @Composable
-internal fun threadActionCardSpecErrorText(error: ThreadActionCardSpecError?): String? = threadActionCardSpecErrorDesc(error)?.localized()
+internal fun threadActionCardSpecErrorText(error: ThreadActionCardSpecError?): String? {
+    if (error is ThreadActionCardSpecError.FormInvalid) {
+        val locale = rememberActionCardDisplayLocale()
+        val combined =
+            error.issues
+                .map { build.raft.app.data.renderActionCardMsgText(it.message, locale) }
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+        return combined.takeIf { it.isNotBlank() }
+            ?: error.serverMessage?.takeIf { it.isNotBlank() }
+            ?: stringResource(Res.string.thread_action_card_execute_failed)
+    }
+    return threadActionCardSpecErrorDesc(error)?.localized()
+}
 
 /** What the frame or a sheet says for [error]: the server's words for a generic refusal, app copy otherwise. */
 internal fun threadActionCardSpecErrorDesc(error: ThreadActionCardSpecError?): StringDesc? =
@@ -337,6 +350,7 @@ internal fun threadActionCardSpecErrorDesc(error: ThreadActionCardSpecError?): S
         ThreadActionCardSpecError.CardChanged -> Res.string.thread_action_card_changed.desc()
         ThreadActionCardSpecError.QuestionNotSent -> Res.string.action_card_question_not_sent.desc()
         ThreadActionCardSpecError.InviteExternalUnavailable -> Res.string.thread_action_card_invite_external_unavailable.desc()
+        is ThreadActionCardSpecError.FormInvalid -> error.serverMessage?.desc() ?: Res.string.thread_action_card_execute_failed.desc()
         is ThreadActionCardSpecError.Failed -> error.serverMessage?.desc() ?: Res.string.thread_action_card_execute_failed.desc()
         // Web `settings.about.feedbackError.rateLimited` in substance; the minutes as the joint invite's 429.
         is ThreadActionCardSpecError.FeedbackRateLimited ->
@@ -842,6 +856,68 @@ internal fun ThreadActionCardSpecView(
             },
         headerTrailing = closeControl,
         descriptionOverride = accountRequest?.descriptionOverride,
+        actionsRowNote = { _, button ->
+            val target = drawn.inlineFormButtonsTargetFor(button, effectiveCard.needsReconfirmation)
+            val noteMsg = target?.form?.buttonsNote
+            if (noteMsg != null) {
+                actionCardMsgPlain(
+                    noteMsg,
+                    RaftCardTreeContext(
+                        displayLocale = displayLocale,
+                        entityName = { ref -> names.actionCardSpecEntityName(ref, ref.serverIdOr(effectiveCard.sourceServerId), viewerServerId) },
+                    ),
+                )
+            } else {
+                null
+            }
+        },
+        renderCustomButton = { elementId, button, buttonState ->
+            val target = drawn.inlineFormButtonsTargetFor(button, effectiveCard.needsReconfirmation)
+            if (target == null) {
+                false
+            } else {
+                val formButtonContext =
+                    RaftCardTreeContext(
+                        displayLocale = displayLocale,
+                        entityName = { ref -> names.actionCardSpecEntityName(ref, ref.serverIdOr(effectiveCard.sourceServerId), viewerServerId) },
+                    )
+                val busyButtonValue = actionCardFormButtonBusyValue(slice.busy, elementId)
+                ActionCardFormButtonsRow(
+                    messageId = messageId,
+                    target = target,
+                    canSubmit = buttonState == build.raft.app.RaftCardButtonState.Enabled,
+                    busyButtonValue = busyButtonValue,
+                    context = formButtonContext,
+                    onSubmit = { value ->
+                        host.onIntent(
+                            ThreadActionCardSpecIntent.SubmitFormButton(
+                                messageId = messageId,
+                                card = currentCard,
+                                formId = target.formId,
+                                elementId = elementId,
+                                fieldName = target.fieldName,
+                                buttonValue = value,
+                            ),
+                        )
+                    },
+                    onConfirm = { formButton, confirmLabel ->
+                        host.onIntent(
+                            ThreadActionCardSpecIntent.OpenFormButtonConfirm(
+                                messageId = messageId,
+                                elementId = elementId,
+                                card = currentCard,
+                                formId = target.formId,
+                                fieldName = target.fieldName,
+                                button = formButton,
+                                confirmLabel = confirmLabel,
+                            ),
+                        )
+                    },
+                    onWaitingChange = { answerWaiting = it },
+                )
+                true
+            }
+        },
         footer =
             when {
                 inline != null -> {
@@ -1627,5 +1703,13 @@ internal fun ActionCardSpecCard.referencesComputer(): Boolean {
                 else -> false
             }
         }
-    return title.msgNames() || spec.treeNames() || result?.treeNames() == true
+    val formsNameComputer =
+        forms.orEmpty().values.any { form ->
+            form.buttonsNote?.msgNames() == true ||
+                form.buttons.orEmpty().any { button ->
+                    val confirm = button.confirm
+                    confirm != null && (confirm.title.msgNames() || confirm.lines.any { it.msgNames() })
+                }
+        }
+    return title.msgNames() || spec.treeNames() || result?.treeNames() == true || formsNameComputer
 }

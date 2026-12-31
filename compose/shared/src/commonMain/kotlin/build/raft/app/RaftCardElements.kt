@@ -119,6 +119,16 @@ internal class RaftCardTreeContext(
     val buttonState: (elementId: String, button: ActionCardSpecButton) -> RaftCardButtonState = { _, _ -> RaftCardButtonState.Enabled },
     /** Property labels take only their width (raft-ui `fitLabels`): a question card answered on the card. */
     val fitLabels: Boolean = false,
+    /**
+     * Optional note above an actions row (schemaVersion 16 `forms[].buttonsNote`, shown only while
+     * the button it belongs to is visible in the row).
+     */
+    val actionsRowNote: ((elementId: String, button: ActionCardSpecButton) -> String?)? = null,
+    /**
+     * Optional custom renderer for a visible Button in the tree (schemaVersion 16 `forms[].buttons`
+     * replacing an `open_form` button). Returns `true` when it rendered the slot.
+     */
+    val renderCustomButton: (@Composable (elementId: String, button: ActionCardSpecButton, state: RaftCardButtonState) -> Boolean)? = null,
 )
 
 /** How the frame lets a card Button show. */
@@ -391,7 +401,9 @@ private fun RaftCardNode(
                 if (node.action !is ActionCardSpecAction.Unsupported) {
                     val state = context.buttonState(id, node)
                     if (state != RaftCardButtonState.Hidden) {
-                        RaftCardButton(id, node, state, context)
+                        if (context.renderCustomButton?.invoke(id, node, state) != true) {
+                            RaftCardButton(id, node, state, context)
+                        }
                     }
                 }
             } else {
@@ -649,7 +661,7 @@ private fun RaftCardNotice(node: ActionCardSpecDisplayElement.Notice, context: R
     )
 }
 
-/** Buttons as one raft-ui MessageActionCardActions row; the first reason a button is disabled is its note. */
+/** Buttons as one raft-ui MessageActionCardActions row; the first reason a button is disabled (or a form's `buttonsNote`) is its note. */
 @Composable
 private fun RaftCardButtons(elements: Map<String, CardElement>, ids: List<String>, context: RaftCardTreeContext) {
     val buttons =
@@ -661,9 +673,19 @@ private fun RaftCardButtons(elements: Map<String, CardElement>, ids: List<String
             if (state == RaftCardButtonState.Hidden) null else Triple(id, button, state)
         }
     if (buttons.isEmpty()) return
-    val note = buttons.firstNotNullOfOrNull { (_, button, _) -> button.disabledReason }?.let { actionCardMsgText(it, context).text }
-    RaftMessageActionCardActions(note = note) {
-        buttons.forEach { (id, button, state) -> RaftCardButton(id, button, state, context) }
+    var formNoteShown = false
+    val note =
+        buttons.firstNotNullOfOrNull { (id, button, _) ->
+            button.disabledReason?.let { actionCardMsgText(it, context).text }
+                ?: context.actionsRowNote?.invoke(id, button)?.also { formNoteShown = true }
+        }
+    val noteModifier = if (formNoteShown) Modifier.testTag(build.raft.app.thread.ACTION_CARD_FORM_BUTTONS_NOTE_TAG) else Modifier
+    RaftMessageActionCardActions(note = note, noteModifier = noteModifier) {
+        buttons.forEach { (id, button, state) ->
+            if (context.renderCustomButton?.invoke(id, button, state) != true) {
+                RaftCardButton(id, button, state, context)
+            }
+        }
     }
 }
 

@@ -139,6 +139,11 @@ object ActionCardSpecLimits {
     const val MIN_FORM_STEPS = 2
     const val MAX_FORM_STEPS = 10
 
+    /** A form's `buttons` (schemaVersion 16): 2-3, one per option of its Select; a button's confirm says at most 8 things. */
+    const val MIN_FORM_BUTTONS = 2
+    const val MAX_FORM_BUTTONS = 3
+    const val MAX_FORM_BUTTON_CONFIRM_LINES = 8
+
     /** A Choice's "Other" text: at most this many code points (its `maxLength`, 1-500). */
     const val MAX_CHOICE_OTHER_LENGTH = 500
 }
@@ -845,9 +850,33 @@ enum class ActionCardSpecFormPlacement(val wire: String) {
 data class ActionCardSpecFormStep(val title: ActionCardSpecMsg? = null, val fields: List<String>)
 
 /**
+ * Confirmation dialog asked before a form button submits (schemaVersion 16): [title] says the
+ * action and its object, [lines] only what it leads to (1-8 lines; several render as a list), and
+ * [destructive] is true when it can't be undone (drawn in red).
+ */
+data class ActionCardSpecFormButtonConfirm(
+    val title: ActionCardSpecMsg,
+    val lines: List<ActionCardSpecMsg>,
+    val destructive: Boolean? = null,
+)
+
+/**
+ * One of a form's inline `buttons` (schemaVersion 16): submits the form with [value] chosen in its
+ * one required Select. [quiet] draws without a border (Decline); [confirm] asks in a dialog first.
+ */
+data class ActionCardSpecFormButton(
+    val value: String,
+    val quiet: Boolean? = null,
+    val confirm: ActionCardSpecFormButtonConfirm? = null,
+)
+
+/**
  * A form sheet: 1-12 fields with unique names. [steps] (schemaVersion 8) are its pages, each naming
  * fields of [fields], every field in exactly one (a read that finds otherwise drops them: one page).
  * [placement] is where it is filled in; absent is the sheet, and an unknown value reads as absent.
+ * [buttons] (schemaVersion 16) answers a form of one required Select directly on the card, one
+ * button per option; [buttonsNote] stands above them for whoever is drawn them (dropped together
+ * with [buttons] when either is unreadable or [buttons] doesn't fit the field).
  */
 data class ActionCardSpecForm(
     val title: ActionCardSpecMsg,
@@ -856,6 +885,8 @@ data class ActionCardSpecForm(
     val description: ActionCardSpecMsg? = null,
     val steps: List<ActionCardSpecFormStep>? = null,
     val placement: ActionCardSpecFormPlacement? = null,
+    val buttons: List<ActionCardSpecFormButton>? = null,
+    val buttonsNote: ActionCardSpecMsg? = null,
     val fields: List<ActionCardSpecFormField>,
 ) {
     /**
@@ -866,6 +897,16 @@ data class ActionCardSpecForm(
         val labels = submitLabels ?: return submitLabel
         val chosen = (values[labels.field] as? ActionCardFormValue.Text)?.value ?: return submitLabel
         return labels.labels[chosen] ?: submitLabel
+    }
+
+    /**
+     * An inline form button's label for [value] (schemaVersion 16, web `ActionCardFormButtons`):
+     * `submitLabels.labels[value]`, else the option's own label on the form's one Select, else [submitLabel].
+     */
+    fun buttonLabelFor(value: String): ActionCardSpecMsg {
+        submitLabels?.labels?.get(value)?.let { return it }
+        val select = fields.singleOrNull() as? ActionCardSpecSelectField
+        return select?.options?.firstOrNull { it.value == value }?.label ?: submitLabel
     }
 }
 
@@ -1491,6 +1532,33 @@ private object ActionCardSpecReader {
             }
         // A read drops steps that do not name every field exactly once (one page), and a placement it does not know (the sheet).
         val placement = obj["placement"].cardString()?.let { wire -> ActionCardSpecFormPlacement.entries.firstOrNull { it.wire == wire } }
+        // schemaVersion 16: buttons and buttonsNote are strict on read — any unknown key, malformed
+        // confirm, bad buttonsNote, or mismatch against the form's one required Select drops both
+        // so the form falls back to the sheet without dropping the card.
+        val parsedButtons =
+            if ("buttons" in obj) {
+                try {
+                    formButtons(obj["buttons"], "$what.buttons")
+                } catch (_: ActionCardSpecInvalid) {
+                    null
+                }
+            } else {
+                null
+            }
+        var badButtonsNote = false
+        val parsedButtonsNote =
+            if ("buttonsNote" in obj) {
+                try {
+                    msg(obj["buttonsNote"], 200, "$what.buttonsNote")
+                } catch (_: ActionCardSpecInvalid) {
+                    badButtonsNote = true
+                    null
+                }
+            } else {
+                null
+            }
+        val keptButtons = parsedButtons?.takeIf { !badButtonsNote && buttonsAnswerForm(it, fields) }
+        val keptButtonsNote = if (keptButtons != null) parsedButtonsNote else null
         return ActionCardSpecForm(
             title = msg(obj["title"], 80, "$what.title"),
             submitLabel = msg(obj["submitLabel"], 24, "$what.submitLabel"),
@@ -1498,8 +1566,56 @@ private object ActionCardSpecReader {
             description = obj.opt("description") { msg(it, 500, "$what.description") },
             steps = steps?.takeIf { stepsCoverFields(it, fields.map { f -> f.name }) },
             placement = placement,
+            buttons = keptButtons,
+            buttonsNote = keptButtonsNote,
             fields = fields,
         )
+    }
+
+    /** Strict parse for `forms[].buttons` (schemaVersion 16): caller catches [ActionCardSpecInvalid] to drop `buttons` whole. */
+    private fun formButtons(raw: JsonElement?, what: String): List<ActionCardSpecFormButton> =
+        raw.array(what, ActionCardSpecLimits.MIN_FORM_BUTTONS..ActionCardSpecLimits.MAX_FORM_BUTTONS).mapIndexed { i, item ->
+            val obj = item.obj("$what[$i]").strict("$what[$i]", "value", "quiet", "confirm")
+            val value = matching(obj["value"], "$what[$i].value", OPTION_VALUE)
+            val quiet =
+                if ("quiet" in obj) {
+                    if (obj["quiet"].cardBoolean() != true) invalid("$what[$i].quiet: expected true")
+                    true
+                } else {
+                    null
+                }
+            val confirm =
+                if ("confirm" in obj) {
+                    val c = obj["confirm"].obj("$what[$i].confirm").strict("$what[$i].confirm", "title", "lines", "destructive")
+                    val lines =
+                        c["lines"].array("$what[$i].confirm.lines", 1..ActionCardSpecLimits.MAX_FORM_BUTTON_CONFIRM_LINES)
+                            .mapIndexed { j, line -> msg(line, 500, "$what[$i].confirm.lines[$j]") }
+                    val destructive =
+                        if ("destructive" in c) {
+                            if (c["destructive"].cardBoolean() != true) invalid("$what[$i].confirm.destructive: expected true")
+                            true
+                        } else {
+                            null
+                        }
+                    ActionCardSpecFormButtonConfirm(
+                        title = msg(c["title"], 80, "$what[$i].confirm.title"),
+                        lines = lines,
+                        destructive = destructive,
+                    )
+                } else {
+                    null
+                }
+            ActionCardSpecFormButton(value = value, quiet = quiet, confirm = confirm)
+        }
+
+    /** Whether [buttons] answer [fields]: one required Select, each option on exactly one button (`buttonsAnswerForm`). */
+    private fun buttonsAnswerForm(buttons: List<ActionCardSpecFormButton>, fields: List<ActionCardSpecFormField>): Boolean {
+        val select = fields.singleOrNull() as? ActionCardSpecSelectField ?: return false
+        if (select.required != true) return false
+        val values = buttons.map { it.value }
+        return values.toSet().size == values.size &&
+            values.size == select.options.size &&
+            select.options.all { it.value in values }
     }
 
     /** Whether [steps] name every one of the form's fields exactly once (`stepsCoverFields`). */

@@ -248,7 +248,7 @@ internal fun rememberThreadRouteActionCards(
             val actionCardSpecDialogsFlow =
                 remember(actionCardSpecStore) {
                     actionCardSpecStore.state
-                        .map { ThreadActionCardSpecDialogs(it.confirm, it.form, it.seatRequest, it.inviteExternal) }
+                        .map { ThreadActionCardSpecDialogs(it.confirm, it.formButtonConfirm, it.form, it.seatRequest, it.inviteExternal) }
                         .distinctUntilChanged()
                 }
             val collected = actionCardSpecDialogsFlow.collectAsState(ThreadActionCardSpecDialogs())

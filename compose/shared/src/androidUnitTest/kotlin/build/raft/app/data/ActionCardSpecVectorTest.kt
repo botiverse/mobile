@@ -12,8 +12,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock 3dc90b9e, schemaVersion 15 (an
- * `agent:create_external` card's Create agent executes; the dialog is its secondary open)
+ * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock 3912a1c9a, schemaVersion 16 (a
+ * form's inline `buttons` and `buttonsNote`)
  * `packages/shared/src/actionCard.v1.vector.json`, pinned by scripts/check_action_card_v1_vector.sh)
  * through the Kotlin read parse, strip, Msg rendering and client form checks. Compared as JSON
  * values: key order is irrelevant, an absent key differs from a null one. Emit-mode verdicts are
@@ -88,7 +88,7 @@ class ActionCardSpecVectorTest {
             }
         }
         assertEquals(emptyList(), failures)
-        assertEquals(listOf(111, 162), listOf(accepted, rejected))
+        assertEquals(listOf(119, 162), listOf(accepted, rejected))
         assertEquals(vector.getValue("cards").jsonArray.sumOf { it.jsonObject["strip"]?.jsonObject?.size ?: 0 }, strips)
     }
 

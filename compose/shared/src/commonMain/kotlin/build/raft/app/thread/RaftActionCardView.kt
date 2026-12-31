@@ -265,6 +265,10 @@ internal fun RaftActionCardView(
     headerTrailing: (@Composable () -> Unit)? = null,
     /** Overrides the header description line (`None` clears it; null uses the default frame line). */
     descriptionOverride: RaftActionCardDescriptionOverride? = null,
+    /** Optional actions-row note provider for visible body buttons (schemaVersion 16 `forms[].buttonsNote`). */
+    actionsRowNote: ((elementId: String, button: ActionCardSpecButton) -> String?)? = null,
+    /** Optional custom renderer for visible body buttons (schemaVersion 16 `forms[].buttons`). */
+    renderCustomButton: (@Composable (elementId: String, button: ActionCardSpecButton, state: RaftCardButtonState) -> Boolean)? = null,
 ) {
     val executed = state.status == RaftActionCardStatus.Executed
     val ended = state.status.ended
@@ -280,7 +284,7 @@ internal fun RaftActionCardView(
                 (slim == null && (executed || ended)) ||
                 (state.blockedReason != null && waitingOnName == null && state.status == RaftActionCardStatus.Prepared))
     var expanded by remember(foldsByDefault, initiallyExpanded) { mutableStateOf(initiallyExpanded ?: !foldsByDefault) }
-    fun context(inSpecOfExecutedCard: Boolean) =
+    fun context(inSpecOfExecutedCard: Boolean, forBody: Boolean = false) =
         RaftCardTreeContext(
             displayLocale = displayLocale,
             entityName = { ref -> entityName(ref, ref.serverIdOr(sourceServerId)) },
@@ -288,8 +292,10 @@ internal fun RaftActionCardView(
             columnGap = 8.dp,
             buttonState = { id, button -> actionCardFrameButtonState(state, id, button, inSpecOfExecutedCard, linkNavigable(button)) },
             fitLabels = fitLabels,
+            actionsRowNote = if (forBody && !inSpecOfExecutedCard) actionsRowNote else null,
+            renderCustomButton = if (forBody && !inSpecOfExecutedCard) renderCustomButton else null,
         )
-    val context = context(inSpecOfExecutedCard = executed)
+    val context = context(inSpecOfExecutedCard = executed, forBody = true)
     val cardTitle = actionCardMsgPlainMentions(card.title, context)
     val slimDescription = slim?.description?.takeIf { !executed && !ended && it.isNotBlank() }
     val title = state.titleOverride?.takeIf { it.isNotBlank() } ?: slim?.title?.takeIf { it.isNotBlank() } ?: cardTitle
