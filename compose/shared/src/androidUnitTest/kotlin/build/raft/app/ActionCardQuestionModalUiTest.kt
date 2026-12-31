@@ -1,26 +1,38 @@
 package build.raft.app
 
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import build.raft.app.data.ActionCardFormIssue
 import build.raft.app.data.ActionCardFormIssueCode
 import build.raft.app.data.ActionCardFormValue
@@ -32,9 +44,11 @@ import build.raft.app.data.ActionCardSpecFormField
 import build.raft.app.data.ActionCardSpecFormStep
 import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecMsgParam
+import build.raft.app.thread.ACTION_CARD_CHOICE_OTHER_FOOTER_TAG
 import build.raft.app.thread.ACTION_CARD_FORM_DISCARD_DIALOG_TAG
 import build.raft.app.thread.ACTION_CARD_FORM_PAGE_TURN_SETTLE_MS
 import build.raft.app.thread.ACTION_CARD_FORM_UNDO_ROW_TAG
+import build.raft.app.thread.ACTION_CARD_FORM_UNDO_SETTLE_MS
 import build.raft.app.thread.QUESTION_CHOICE_PICK_HIGHLIGHT_MS
 import build.raft.app.thread.QUESTION_SUBMIT_UNDO_MS
 import build.raft.app.thread.RaftActionCardFormSheet
@@ -858,5 +872,270 @@ class ActionCardQuestionModalUiTest {
         assertTrue(descriptionBounds.top >= labelBounds.bottom, "description sits below question label")
         assertTrue(descriptionBounds.bottom <= optionBounds.top, "description sits above options card")
         assertTrue(errorBounds.top >= optionBounds.bottom, "validation error sits below options card while description stays visible")
+    }
+
+    @Test
+    fun singleChoiceUpTo20OptionsShowsSearchAndStickyOtherFooterOutsideMatches() = runRobolectricComposeUiTest {
+        val options20 = (1..20).map { "p$it" to "Plan $it" }
+        val form = questionForm(singleChoice("plan", "Which plan?", options20, other = true))
+        var latestValues by mutableStateOf<Map<String, ActionCardFormValue>>(emptyMap())
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                var values by remember { mutableStateOf(initialActionCardFormValues(form)) }
+                RaftActionCardFormSheet(
+                    form = form,
+                    values = values,
+                    onValuesChange = {
+                        values = it
+                        latestValues = it
+                    },
+                    fieldErrors = emptyList(),
+                    submitting = false,
+                    onSubmit = {},
+                    onDismiss = {},
+                    question = true,
+                )
+            }
+        }
+        waitForIdle()
+
+        // 20 options (>5): search box appears and Other sits in the sticky footer.
+        onAllNodes(hasSetTextAction()).assertCountEquals(1)
+        onNodeWithTag(ACTION_CARD_CHOICE_OTHER_FOOTER_TAG).assertExists()
+        onNodeWithText("Other").assertExists()
+
+        // Searching filters options while keeping sticky Other footer visible.
+        onNode(hasSetTextAction()).performTextInput("12")
+        waitForIdle()
+        onNodeWithText("Plan 12").assertExists()
+        onNodeWithText("Plan 1").assertDoesNotExist()
+        onNodeWithTag(ACTION_CARD_CHOICE_OTHER_FOOTER_TAG).assertExists()
+        onNodeWithText("Other").assertExists()
+
+        // Even with zero matches, "No matches" shows while sticky Other stays visible and selectable.
+        onNode(hasSetTextAction()).performTextClearance()
+        onNode(hasSetTextAction()).performTextInput("nothing matches this")
+        waitForIdle()
+        onNodeWithText("No matches").assertExists()
+        onNodeWithTag(ACTION_CARD_CHOICE_OTHER_FOOTER_TAG).assertExists()
+        onNodeWithText("Other").performClick()
+        waitForIdle()
+
+        // Selecting sticky Other opens its text input and reveals the commit button.
+        onAllNodes(hasSetTextAction()).assertCountEquals(2)
+        onNodeWithText("Answer").assertExists().assertIsEnabled()
+        assertEquals(ActionCardFormValue.Choice(emptyList(), ""), latestValues["plan"])
+
+        // Clearing search and picking a regular option clears Other and hides its input.
+        onAllNodes(hasSetTextAction())[0].performTextClearance()
+        waitForIdle()
+        onNodeWithText("Plan 3").performClick()
+        waitForIdle()
+        assertEquals(ActionCardFormValue.Choice(listOf("p3")), latestValues["plan"])
+        onAllNodes(hasSetTextAction()).assertCountEquals(1)
+    }
+
+    @Test
+    fun singleChoiceFiveOptionsUsesStickyOtherFooterWithoutSearchWhileFourOptionsKeepsOtherInline() = runRobolectricComposeUiTest {
+        var count by mutableStateOf(5)
+        setContent {
+            val form = remember(count) { questionForm(singleChoice("plan", "Which plan?", (1..count).map { "p$it" to "Plan $it" }, other = true)) }
+            RaftTheme(appearance = RaftAppearance.Light) {
+                var values by remember(form) { mutableStateOf(initialActionCardFormValues(form)) }
+                RaftActionCardFormSheet(
+                    form = form,
+                    values = values,
+                    onValuesChange = { values = it },
+                    fieldErrors = emptyList(),
+                    submitting = false,
+                    onSubmit = {},
+                    onDismiss = {},
+                    question = true,
+                )
+            }
+        }
+        waitForIdle()
+
+        // 5 options (>4): sticky Other footer, NO search box because only 5 regular items are inside the list.
+        onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        onNodeWithTag(ACTION_CARD_CHOICE_OTHER_FOOTER_TAG).assertExists()
+        onNodeWithText("Plan 5").assertExists()
+        onNodeWithText("Other").assertExists()
+
+        // 4 options (<=4): Other is the list's own last item, no sticky footer.
+        count = 4
+        waitForIdle()
+        onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        onNodeWithTag(ACTION_CARD_CHOICE_OTHER_FOOTER_TAG).assertDoesNotExist()
+        onNodeWithText("Plan 4").assertExists()
+        onNodeWithText("Other").assertExists()
+    }
+
+    @Test
+    fun phoneSheetShowsUndoInHeaderAndGuardsAccidentalSubmitTapOnlyWhenUndoReplacesSubmit() = runRobolectricComposeUiTest {
+        // Case 1: Lone single choice (no Submit button in header) -> Undo appears in phone sheet header and works immediately.
+        val loneForm = questionForm(singleChoice("plan", "Which plan?", (1..6).map { "p$it" to "Plan $it" }, other = true), title = "Choose Plan")
+        val loneSubmitted = mutableListOf<Map<String, ActionCardFormValue>>()
+        var useMulti by mutableStateOf(false)
+        val multiForm =
+            questionForm(
+                singleChoice("step1", "Step 1?", listOf("a" to "Alpha", "b" to "Beta"), other = false),
+                singleChoice("plan", "Which plan?", (1..6).map { "p$it" to "Plan $it" }, other = false),
+                steps =
+                    listOf(
+                        ActionCardSpecFormStep(null, listOf("step1")),
+                        ActionCardSpecFormStep(null, listOf("plan")),
+                    ),
+                title = "Choose Plan",
+                submitLabel = "Answer",
+            )
+        val multiSubmitted = mutableListOf<Map<String, ActionCardFormValue>>()
+        mainClock.autoAdvance = false
+        setContent {
+            val activeForm = if (useMulti) multiForm else loneForm
+            RaftTheme(appearance = RaftAppearance.Light) {
+                var values by remember(activeForm) { mutableStateOf(initialActionCardFormValues(activeForm)) }
+                RaftActionCardFormSheet(
+                    form = activeForm,
+                    values = values,
+                    onValuesChange = { values = it },
+                    fieldErrors = emptyList(),
+                    submitting = false,
+                    onSubmit = { if (useMulti) multiSubmitted += it else loneSubmitted += it },
+                    onDismiss = {},
+                    question = true,
+                    nowMillis = { mainClock.currentTime },
+                )
+            }
+        }
+        advance(300)
+
+        onNodeWithText("Plan 2").performClick()
+        advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
+        onNodeWithText("Submitted").assertExists()
+        val undoBounds = onNodeWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).getBoundsInRoot()
+        val titleBounds = onNodeWithText("Choose Plan").getBoundsInRoot()
+        val firstOptionBounds = onNodeWithText("Plan 1").getBoundsInRoot()
+        assertTrue(undoBounds.bottom <= firstOptionBounds.top, "Undo row sits in the phone sheet's header above the options")
+        assertTrue(kotlin.math.abs((undoBounds.top - titleBounds.top).value) < 24f, "Undo row aligns vertically with the phone sheet header title")
+
+        // No Submit button was in the header: tapping Undo immediately (< 500 ms) undoes right away.
+        onNodeWithText("Undo").performClick()
+        advance(50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(0)
+        onNodeWithText("Plan 2").assertIsEnabled().assertIsSelected()
+        assertEquals(emptyList(), loneSubmitted)
+
+        // Case 2: Paged form where Submit ("Answer") was in the phone sheet's header -> Undo replaces Submit.
+        useMulti = true
+        advance(300)
+        onNodeWithText("Alpha").performClick()
+        advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
+        onNodeWithText("Question 2 of 2").assertExists()
+        onNodeWithText("Answer").assertExists()
+        advance(ACTION_CARD_FORM_PAGE_TURN_SETTLE_MS)
+
+        onNodeWithText("Plan 2").performClick()
+        advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
+        onNodeWithText("Answer").assertDoesNotExist()
+
+        // Tap within ACTION_CARD_FORM_UNDO_SETTLE_MS (500 ms): ignored so a finger aimed at Submit does not undo!
+        advance(100)
+        onNodeWithText("Undo").performClick()
+        advance(50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
+        onNodeWithText("Answer").assertDoesNotExist()
+
+        // Tap at >= 500 ms after Undo appeared: undoes and brings Submit ("Answer") back!
+        advance(ACTION_CARD_FORM_UNDO_SETTLE_MS)
+        onNodeWithText("Undo").performClick()
+        advance(50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(0)
+        onNodeWithText("Answer").assertExists().assertIsEnabled()
+        assertEquals(emptyList(), multiSubmitted)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun loneSingleChoiceWithOtherGuardsUndoAndFocusReturnsToChosenOptionOrSubmitWithoutFocusingSearch() = runRobolectricComposeUiTest {
+        val options20 = (1..20).map { "p$it" to "Plan $it" }
+        val loneForm = questionForm(singleChoice("plan", "Which plan?", options20, other = true), title = "Choose Plan", submitLabel = "Answer")
+        val twoFieldForm =
+            questionForm(
+                singleChoice("plan", "Which plan?", options20, other = true),
+                singleChoice("env", "Which env?", listOf("prod" to "Prod", "stage" to "Staging"), other = false),
+                title = "Deploy",
+                submitLabel = "Answer",
+            )
+        val submitted = mutableListOf<Map<String, ActionCardFormValue>>()
+        var useTwoFields by mutableStateOf(false)
+        mainClock.autoAdvance = false
+        setContent {
+            val inputModes = LocalInputModeManager.current
+            SideEffect { inputModes.requestInputMode(InputMode.Keyboard) }
+            val activeForm = if (useTwoFields) twoFieldForm else loneForm
+            RaftTheme(appearance = RaftAppearance.Light) {
+                var values by remember(activeForm) { mutableStateOf(initialActionCardFormValues(activeForm)) }
+                RaftActionCardFormSheet(
+                    form = activeForm,
+                    values = values,
+                    onValuesChange = { values = it },
+                    fieldErrors = emptyList(),
+                    submitting = false,
+                    onSubmit = { submitted += it },
+                    onDismiss = {},
+                    question = true,
+                    nowMillis = { mainClock.currentTime },
+                )
+            }
+        }
+        advance(300)
+
+        // 1. Lone 20-option single choice: scroll to Plan 20, choose Plan 20 -> Undo -> focus returns to Plan 20 (not Plan 1 or Search).
+        mainClock.autoAdvance = true
+        onNodeWithText("Plan 20").performScrollTo()
+        waitForIdle()
+        mainClock.autoAdvance = false
+        onNodeWithText("Plan 20").performSemanticsAction(SemanticsActions.OnClick)
+        advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
+        onNodeWithText("Undo").performSemanticsAction(SemanticsActions.OnClick)
+        advance(50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(0)
+        onNodeWithText("Plan 20").assertIsSelected().assertIsFocused()
+        onNode(hasSetTextAction()).assertIsNotFocused()
+
+        // 2. Lone single choice with Other chosen -> Submit ("Answer") appears in phone header ->
+        //    Undo replaces Submit, so taps within 500 ms are ignored, and Undo >= 500 ms returns focus to Submit.
+        onNodeWithText("Other").performSemanticsAction(SemanticsActions.OnClick)
+        advance(50)
+        onAllNodes(hasSetTextAction())[1].performTextInput("Custom plan")
+        advance(50)
+        onNodeWithText("Answer").assertExists().performSemanticsAction(SemanticsActions.OnClick)
+        advance(50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
+        onNodeWithText("Answer").assertDoesNotExist()
+
+        advance(100)
+        onNodeWithText("Undo").performSemanticsAction(SemanticsActions.OnClick)
+        advance(50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
+
+        advance(ACTION_CARD_FORM_UNDO_SETTLE_MS)
+        onNodeWithText("Undo").performSemanticsAction(SemanticsActions.OnClick)
+        advance(50)
+        onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(0)
+        onNodeWithText("Answer").assertExists().assertIsEnabled().assertIsFocused()
+        assertEquals(emptyList(), submitted)
+
+        // 3. Focusing an unanswered 20-option Choice field on validation focuses the radio options (Plan 1), never Search.
+        useTwoFields = true
+        advance(300)
+        onNodeWithText("Answer").performSemanticsAction(SemanticsActions.OnClick)
+        advance(50)
+        onNodeWithText("Plan 1").assertIsFocused()
+        onNode(hasSetTextAction()).assertIsNotFocused()
     }
 }

@@ -33,6 +33,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -106,8 +108,10 @@ fun RaftDialogSheetSurface(
     backLabel: String = "",
     footerLink: RaftDialogSheetLink? = null,
     bottomInset: Dp = 0.dp,
+    headerEnd: (@Composable RowScope.() -> Unit)? = null,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
-) = RaftDialogSheetSurfaceImpl(title, commitLabel, onCommit, onClose, modifier, commitEnabled, commitLoading, commitVariant, commitIcon, closeLabel, closeEnabled, clearNavigationBar = false, bottomInset = bottomInset, onBack = onBack, backLabel = backLabel, footerLink = footerLink, content = content)
+) = RaftDialogSheetSurfaceImpl(title, commitLabel, onCommit, onClose, modifier, commitEnabled, commitLoading, commitVariant, commitIcon, closeLabel, closeEnabled, clearNavigationBar = false, bottomInset = bottomInset, onBack = onBack, backLabel = backLabel, footerLink = footerLink, headerEnd = headerEnd, commitFocusRequester = commitFocusRequester, content = content)
 
 /** Test tag on the labeled "or" [RaftSeparator] above a phone sheet's `footerLink` navigation row. */
 const val RaftDialogSheetFooterLinkOrTag = "sheet-footer-link-or"
@@ -158,6 +162,8 @@ private fun RaftDialogSheetSurfaceImpl(
     onBack: (() -> Unit)?,
     backLabel: String,
     footerLink: RaftDialogSheetLink?,
+    headerEnd: (@Composable RowScope.() -> Unit)? = null,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -199,6 +205,7 @@ private fun RaftDialogSheetSurfaceImpl(
                         RaftButton(
                             text = commitLabel,
                             onClick = onCommit,
+                            modifier = commitFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier,
                             variant = commitVariant,
                             size = RaftButtonSize.Md,
                             enabled = commitEnabled,
@@ -207,6 +214,8 @@ private fun RaftDialogSheetSurfaceImpl(
                             // The 32dp commit takes a finger's 44dp (Lagoon on #4161; the old footer was 44).
                             widenTouchTarget = true,
                         )
+                    } else if (headerEnd != null) {
+                        headerEnd()
                     }
                 }
             }
@@ -432,6 +441,8 @@ fun RaftDialogSheet(
     cancelVisible: Boolean = true,
     footerLink: RaftDialogSheetLink? = null,
     centeredMaxHeight: Dp = RaftDialogSheetDefaults.CenteredMaxHeight,
+    headerEnd: (@Composable RowScope.() -> Unit)? = null,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val hostWindowWidthPx = LocalWindowInfo.current.containerSize.width
@@ -474,6 +485,7 @@ fun RaftDialogSheet(
                         cancelVisible = cancelVisible,
                         footerLink = footerLink,
                         maxHeight = centeredMaxHeight,
+                        commitFocusRequester = commitFocusRequester,
                         content = content,
                     )
                 }
@@ -494,6 +506,8 @@ fun RaftDialogSheet(
                     backLabel = backLabel,
                     drawSyncedScrim = !dialogProperties.drawScrim,
                     footerLink = footerLink,
+                    headerEnd = headerEnd,
+                    commitFocusRequester = commitFocusRequester,
                     content = content,
                 )
             }
@@ -518,6 +532,8 @@ private fun RaftDialogSheetBottom(
     backLabel: String,
     drawSyncedScrim: Boolean,
     footerLink: RaftDialogSheetLink?,
+    headerEnd: (@Composable RowScope.() -> Unit)? = null,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val reducedMotion = rememberRaftReducedMotion()
@@ -574,6 +590,8 @@ private fun RaftDialogSheetBottom(
                 onBack = onBack,
                 backLabel = backLabel,
                 footerLink = footerLink,
+                headerEnd = headerEnd,
+                commitFocusRequester = commitFocusRequester,
                 content = content,
             )
         }
@@ -620,6 +638,7 @@ fun RaftDialogSheetCenteredSurface(
     cancelVisible: Boolean = true,
     footerLink: RaftDialogSheetLink? = null,
     maxHeight: Dp = RaftDialogSheetDefaults.CenteredMaxHeight,
+    commitFocusRequester: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -669,6 +688,7 @@ fun RaftDialogSheetCenteredSurface(
                     RaftButton(
                         text = commitLabel,
                         onClick = onCommit,
+                        modifier = commitFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier,
                         variant = commitVariant,
                         size = RaftButtonSize.Lg,
                         enabled = commitEnabled,

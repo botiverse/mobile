@@ -31,6 +31,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -181,6 +183,8 @@ fun <T> RaftChoiceList(
     onItemClick: ((T) -> Unit)? = null,
     invalid: Boolean = false,
     onSearch: (() -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
+    listFocusRequester: FocusRequester? = null,
 ) {
     val colors = RaftTheme.colors
     val searchable = items.size > RaftChoiceListDefaults.SearchAbove
@@ -223,39 +227,84 @@ fun <T> RaftChoiceList(
                 .fillMaxWidth()
                 .background(colors.layerCard, frameShape)
                 .border(RaftStroke.Hairline, raftChoiceListFrameBorder(invalid, enabled), frameShape)
-                .raftDismissKeyboardOnDrag()
-                .then(if (searchable) Modifier.heightIn(max = RaftChoiceListDefaults.ScrollMaxHeight) else Modifier)
-                .then(if (searchable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                .padding(4.dp),
+                .raftDismissKeyboardOnDrag(),
         ) {
-            if (items.isEmpty()) {
-                ChoiceListNote(emptyLabel)
-            } else {
-                Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    // The rows in the search's order, under their groups' headings when there are groups.
-                    raftMultiChoiceListEntries(visible, emptySet(), "", null, groups).forEach { entry ->
-                        when (entry) {
-                            is RaftChoiceListEntry.Heading -> ChoiceListHeading(entry.group.label)
-                            is RaftChoiceListEntry.Row -> {
-                                val item = entry.item
-                                ChoiceListRow(
-                                    item = item,
-                                    selected = item.value == value,
-                                    enabled = enabled && item.enabled,
-                                    multiple = false,
-                                    onClick = {
-                                        if (item.value != value) onValueChange(item.value)
-                                        onItemClick?.invoke(item.value)
-                                    },
-                                    action = action,
-                                )
+            val scrollState = rememberScrollState()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (searchable) Modifier.heightIn(max = RaftChoiceListDefaults.ScrollMaxHeight) else Modifier)
+                    .then(if (searchable) Modifier.raftScrollbar(scrollState).verticalScroll(scrollState) else Modifier)
+                    .padding(4.dp),
+            ) {
+                if (items.isEmpty()) {
+                    ChoiceListNote(emptyLabel)
+                } else {
+                    val entries = raftMultiChoiceListEntries(visible, emptySet(), "", null, groups)
+                    val focusTargetEntry =
+                        if (listFocusRequester != null && enabled) {
+                            entries.firstOrNull { it is RaftChoiceListEntry.Row && it.item.value == value && it.item.enabled }
+                                ?: entries.firstOrNull { it is RaftChoiceListEntry.Row && it.item.enabled }
+                        } else {
+                            null
+                        }
+                    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        // The rows in the search's order, under their groups' headings when there are groups.
+                        entries.forEach { entry ->
+                            when (entry) {
+                                is RaftChoiceListEntry.Heading -> ChoiceListHeading(entry.group.label)
+                                is RaftChoiceListEntry.Row -> {
+                                    val item = entry.item
+                                    ChoiceListRow(
+                                        item = item,
+                                        selected = item.value == value,
+                                        enabled = enabled && item.enabled,
+                                        multiple = false,
+                                        onClick = {
+                                            if (item.value != value) onValueChange(item.value)
+                                            onItemClick?.invoke(item.value)
+                                        },
+                                        action = action,
+                                        focusRequester = if (entry === focusTargetEntry) listFocusRequester else null,
+                                    )
+                                }
                             }
                         }
                     }
+                    if (noMatches) ChoiceListNote(noMatchLabel)
                 }
-                if (noMatches) ChoiceListNote(noMatchLabel)
+            }
+            if (footer != null) {
+                Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(colors.lineSeam))
+                Box(Modifier.fillMaxWidth().padding(4.dp)) { footer() }
             }
         }
+    }
+}
+
+/**
+ * A single-choice radio row styled identically to [RaftChoiceList]'s own rows, for a sticky footer
+ * option (e.g. a question card's "Other…" row under a >4-option list, slock#20347).
+ */
+@Composable
+fun <T> RaftChoiceListRadioRow(
+    item: RaftChoiceListItem<T>,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+) {
+    Box(modifier.fillMaxWidth().selectableGroup()) {
+        ChoiceListRow(
+            item = item,
+            selected = selected,
+            enabled = enabled && item.enabled,
+            multiple = false,
+            onClick = onClick,
+            action = null,
+            focusRequester = focusRequester,
+        )
     }
 }
 
@@ -512,6 +561,7 @@ private fun <T> ChoiceListRow(
     multiple: Boolean,
     onClick: () -> Unit,
     action: (@Composable (RaftChoiceListItem<T>) -> Unit)?,
+    focusRequester: FocusRequester? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -546,6 +596,7 @@ private fun <T> ChoiceListRow(
             gap = 10.dp,
             modifier =
                 rowModifier
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                     .then(if (hovered) Modifier.background(colors.brandSoft, chipShape) else Modifier)
                     .raftPressOverlay(pressed, raftPressOverlayColor(RaftPressSurface.Paper, colors), RaftRadius.Chip)
                     .raftPointerHover(source)
