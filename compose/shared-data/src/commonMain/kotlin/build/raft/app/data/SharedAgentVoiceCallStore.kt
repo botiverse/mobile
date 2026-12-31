@@ -308,6 +308,18 @@ class SharedAgentVoiceCallStore(
     private val onEnded: (AgentVoiceCallEndSummary) -> Unit = {},
     private val log: (String) -> Unit = {},
 ) {
+    /** How `tellServerOnce` authenticates `/stop` (web `StopAuth`, slock #20382). */
+    private sealed interface StopAuth {
+        /** Normal hang-up while still signed in as the caller: uses ambient network client auth. */
+        data object Ambient : StopAuth
+
+        /** Session already cleared or switched without a verified prior token: skip `/stop`. */
+        data object Skip : StopAuth
+
+        /** Verified prior-account access token captured before logout or account switch. */
+        data class ExplicitToken(val accessToken: String) : StopAuth
+    }
+
     private class Session(
         val agent: AgentVoiceCallee,
         val serverId: String,
@@ -328,6 +340,7 @@ class SharedAgentVoiceCallStore(
         var watchdog: Job? = null
         var done: Boolean = false
         var stopSent: Boolean = false
+        var stopAuth: StopAuth = StopAuth.Ambient
         var sawCaption: Boolean = false
 
         /**
@@ -457,13 +470,55 @@ class SharedAgentVoiceCallStore(
         runCatching { media?.setSpeakerOn(speakerOn) }
     }
 
-    /** Signed out: the call ends now and its card goes. */
+    /** Signed out while the caller's session is still active: the call ends now and its card goes. */
     fun resetOnSignOut() {
-        val current = synchronized(lock) { session }
+        val current =
+            synchronized(lock) {
+                val active = session?.takeIf { !it.done }
+                if (active == null) {
+                    session = null
+                    callState.value = null
+                }
+                active
+            }
         if (current != null) {
             finish(current, Ending(cause = AgentVoiceCallEndCause.SignedOut, dismiss = true))
-        } else {
-            synchronized(lock) { callState.value = null }
+        }
+    }
+
+    /**
+     * Ends any active call and dismisses any open call card (including an already ended or failed
+     * summary card) when the session signs out, switches accounts, or is cleared externally (web
+     * `endForSessionChange`, slock #20382).
+     *
+     * Pass a verified prior-account [accessToken] when available so `/stop` goes out authenticated
+     * explicitly as that prior account (never as an incoming account in the session store); omit or
+     * pass null to tear down local media and UI without calling `/stop`.
+     */
+    fun endForSessionChange(accessToken: String? = null) {
+        val stopAuth =
+            accessToken?.trim()?.takeIf { it.isNotEmpty() }?.let(StopAuth::ExplicitToken) ?: StopAuth.Skip
+        val active =
+            synchronized(lock) {
+                val current = session?.takeIf { !it.done }
+                if (current != null) {
+                    current.stopAuth = stopAuth
+                    current
+                } else {
+                    session = null
+                    callState.value = null
+                    null
+                }
+            }
+        if (active != null) {
+            finish(
+                active,
+                Ending(
+                    cause = AgentVoiceCallEndCause.SignedOut,
+                    dismiss = true,
+                    tellServer = stopAuth !is StopAuth.Skip,
+                ),
+            )
         }
     }
 
@@ -823,14 +878,22 @@ class SharedAgentVoiceCallStore(
     }
 
     private fun tellServerOnce(current: Session) {
-        val callId =
+        val (callId, auth) =
             synchronized(lock) {
                 if (current.stopSent) return
                 val id = current.callId ?: return
                 current.stopSent = true
-                id
+                id to current.stopAuth
             }
-        scope.launch { runCatching { api.stop(current.serverId, current.agent.id, callId) } }
+        when (auth) {
+            StopAuth.Skip -> return
+            StopAuth.Ambient ->
+                scope.launch { runCatching { api.stop(current.serverId, current.agent.id, callId) } }
+            is StopAuth.ExplicitToken ->
+                scope.launch {
+                    runCatching { api.stopWithAccessToken(current.serverId, current.agent.id, callId, auth.accessToken) }
+                }
+        }
     }
 
     private fun report(summary: AgentVoiceCallEndSummary) {
@@ -841,5 +904,30 @@ class SharedAgentVoiceCallStore(
                 "iceServers=${summary.iceServerCount}",
         )
         runCatching { onEnded(summary) }
+    }
+}
+
+/**
+ * Process-wide lifecycle hook so [AuthDataSource] can end any active or ended agent voice call
+ * synchronously before revoking tokens, clearing the session, or replacing the session with
+ * another account (slock #20382, #proj-raft-ui:#376). Mirrors [RaftPendingMessageDeleteLogoutFlusher]
+ * and [VoiceDictationReusablePoolRegistry].
+ */
+@RaftCoreInternalApi
+object RaftAgentVoiceCallSessionLifecycle {
+    private val lock = SynchronizedObject()
+    private val listeners = LinkedHashMap<Any, (String?) -> Unit>()
+
+    fun register(owner: Any, onSessionChange: (accessToken: String?) -> Unit) {
+        synchronized(lock) { listeners[owner] = onSessionChange }
+    }
+
+    fun unregister(owner: Any) {
+        synchronized(lock) { listeners.remove(owner) }
+    }
+
+    fun endForSessionChange(accessToken: String? = null) {
+        val snapshot = synchronized(lock) { listeners.values.toList() }
+        snapshot.forEach { listener -> runCatching { listener(accessToken) } }
     }
 }
