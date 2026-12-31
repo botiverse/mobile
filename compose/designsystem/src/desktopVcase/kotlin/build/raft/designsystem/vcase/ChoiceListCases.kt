@@ -27,6 +27,7 @@ import build.raft.designsystem.components.RaftChoiceListGroup
 import build.raft.designsystem.components.RaftChoiceListItem
 import build.raft.designsystem.components.RaftChoiceListMetaGroup
 import build.raft.designsystem.components.RaftChoiceListMetaLine
+import build.raft.designsystem.components.RaftChoiceListRadioRow
 import build.raft.designsystem.components.RaftChoiceListSearch
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
@@ -213,6 +214,65 @@ fun ChoiceListForm() {
             QuestionMultiple(computers(8), values = setOf("c1"))
             Caption("Invalid but disabled: disabled wins")
             QuestionMultiple(answers, values = emptySet(), invalid = true, enabled = false)
+        }
+    }
+}
+
+/**
+ * Single choice with more than 5 items (search field + scrolling list) and a sticky
+ * [RaftChoiceListRadioRow] footer pinned below the hairline seam (question card "Other…",
+ * slock #20347): unselected (regular option chosen) and selected ("Other…" chosen).
+ */
+@VCase("ds.choice-list.footer", maxWidth = 1600)
+@Composable
+fun ChoiceListFooter() {
+    val otherItem =
+        RaftChoiceListItem(
+            value = "__other__",
+            label = "Other…",
+            descriptions = listOf(AnnotatedString("Write your own answer")),
+            wrapLabel = true,
+        )
+    Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.Top) {
+        Column(Modifier.width(358.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Caption("8 rows + sticky footer: regular option chosen")
+            RaftChoiceList(
+                items = computers(8),
+                value = "c1",
+                onValueChange = {},
+                searchPlaceholder = "Search options",
+                clearSearchLabel = "Clear search",
+                noMatchLabel = "No matches",
+                emptyLabel = "No options",
+                footer = {
+                    RaftChoiceListRadioRow(
+                        item = otherItem,
+                        selected = false,
+                        enabled = true,
+                        onClick = {},
+                    )
+                },
+            )
+        }
+        Column(Modifier.width(358.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Caption("8 rows + sticky footer: Other chosen")
+            RaftChoiceList(
+                items = computers(8),
+                value = null,
+                onValueChange = {},
+                searchPlaceholder = "Search options",
+                clearSearchLabel = "Clear search",
+                noMatchLabel = "No matches",
+                emptyLabel = "No options",
+                footer = {
+                    RaftChoiceListRadioRow(
+                        item = otherItem,
+                        selected = true,
+                        enabled = true,
+                        onClick = {},
+                    )
+                },
+            )
         }
     }
 }

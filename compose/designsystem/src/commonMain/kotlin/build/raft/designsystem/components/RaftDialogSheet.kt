@@ -90,6 +90,11 @@ import build.raft.designsystem.tokens.RaftStroke
  *   closing (raft-ui `DialogSheetBack`), with no × beside it (raft-ui dialog.md, stdrc 2026-10-22: the
  *   sheet is a stack of steps and Back undoes one, as on a pushed page; people go back to the first
  *   step and close it with ×).
+ * - [headerEnd]: optional content placed at the end of the 56dp phone header only when
+ *   [commitLabel] is null (for example, a question card's phone-header Undo button while waiting
+ *   to submit, raft-design #1753 / slock #20362).
+ * - [commitFocusRequester]: optional [FocusRequester] attached to the header's commit button when
+ *   [commitLabel] is non-null.
  */
 @Composable
 fun RaftDialogSheetSurface(
@@ -418,7 +423,11 @@ internal fun raftDialogSheetWindowProperties(centered: Boolean): RaftWindowDialo
  *
  * Either way × (and Cancel) and Back call [onDismissRequest]; a tap on the scrim does not, so a
  * stray tap loses nothing. [closeEnabled] false disables × and Cancel while the commit is in
- * flight (web `closeDisabled`); the caller's [onDismissRequest] should ignore Back then too. Use it for a dialog with several fields, a long list or steps; a
+ * flight (web `closeDisabled`); the caller's [onDismissRequest] should ignore Back then too.
+ * [headerEnd] renders only on a phone (`RaftDialogSheetSurface`) and only when [commitLabel] is
+ * null; it is ignored in the centred dialog (use [footerStart] there). [commitFocusRequester]
+ * attaches to the commit button in whichever layout is shown (phone head or centred footer).
+ * Use it for a dialog with several fields, a long list or steps; a
  * decision, a single input or content that is only read stays [RaftDialog].
  */
 @Composable
@@ -617,6 +626,8 @@ private fun RaftDialogSheetBottom(
  *   a question card's answer waits for Undo; the header's × still closes.
  * - [footerLink]: the web's `DialogSheetFooterLink`, a muted callout link at the footer's start
  *   (after [footerStart] when there are both).
+ * - [commitFocusRequester]: optional [FocusRequester] attached to the footer's commit button when
+ *   [commitLabel] is non-null.
  */
 @Composable
 fun RaftDialogSheetCenteredSurface(

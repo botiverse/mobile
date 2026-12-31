@@ -9,9 +9,14 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
@@ -47,6 +52,7 @@ import build.raft.app.data.ActionCardSpecMsgParam
 import build.raft.app.thread.ACTION_CARD_CHOICE_OTHER_FOOTER_TAG
 import build.raft.app.thread.ACTION_CARD_FORM_DISCARD_DIALOG_TAG
 import build.raft.app.thread.ACTION_CARD_FORM_PAGE_TURN_SETTLE_MS
+import build.raft.app.thread.ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG
 import build.raft.app.thread.ACTION_CARD_FORM_UNDO_ROW_TAG
 import build.raft.app.thread.ACTION_CARD_FORM_UNDO_SETTLE_MS
 import build.raft.app.thread.QUESTION_CHOICE_PICK_HIGHLIGHT_MS
@@ -181,8 +187,14 @@ class ActionCardQuestionModalUiTest {
         onNodeWithText("Ship it").performClick()
         advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
         onNodeWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertExists()
-        onNodeWithText("Submitted").assertExists()
-        onNodeWithText("Undo").assertExists()
+        onNodeWithText("Submitted").assertDoesNotExist()
+        onNodeWithTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG)
+            .assertExists()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+            .assertContentDescriptionEquals("Submitted")
+        onNodeWithText("Undo")
+            .assertExists()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.LiveRegion))
         assertEquals(emptyList(), submitted, "nothing sent while Undo wait runs")
 
         // Still waiting before 1500 ms; sent once after 1500 ms with all 3 pages' answers.
@@ -1013,7 +1025,16 @@ class ActionCardQuestionModalUiTest {
         onNodeWithText("Plan 2").performClick()
         advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
         onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
-        onNodeWithText("Submitted").assertExists()
+        // Phone sheet header draws only the Undo button (no visible "Submitted" text); a separate
+        // polite live-region node announces "Submitted" without altering the Undo button's label.
+        onNodeWithText("Submitted").assertDoesNotExist()
+        onNodeWithTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG)
+            .assertExists()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+            .assertContentDescriptionEquals("Submitted")
+        onNodeWithText("Undo")
+            .assertExists()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.LiveRegion))
         val undoBounds = onNodeWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).getBoundsInRoot()
         val titleBounds = onNodeWithText("Choose Plan").getBoundsInRoot()
         val firstOptionBounds = onNodeWithText("Plan 1").getBoundsInRoot()

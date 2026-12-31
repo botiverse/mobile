@@ -159,12 +159,18 @@ class RaftChoiceListGroup(val value: String, val label: String)
  *   (raft-ui Field "Invalid"; the web's question card passes `border-danger-strong` to its
  *   ChoiceList). Disabled wins over invalid.
  *
+ * - [footer]: optional content pinned at the bottom of the frame under a hairline `lineSeam`
+ *   divider, outside the scrollable rows and unaffected by search filtering (for example, a
+ *   question card's sticky "Other…" [RaftChoiceListRadioRow] under a >4-option list, slock#20347).
+ * - [listFocusRequester]: optional [FocusRequester] attached to the currently chosen visible
+ *   enabled row (else the first visible enabled row), never the search field, so returning focus
+ *   after Undo or failed validation lands on the options rather than the search box.
  * - The keyboard: the search field's Search key calls [onSearch], or by default hides the
  *   keyboard (the rows already follow the text); choosing a row or dragging the rows hides it too
  *   and clears focus ([rememberRaftKeyboardDismiss]).
  *
  * raft-ui holds no copy: every word is the caller's. Deviation: the touch sizes always apply
- * (a phone app). Several choices, a footer and `fill`: [RaftMultiChoiceList].
+ * (a phone app). Several choices and `fill`: [RaftMultiChoiceList].
  */
 @Composable
 fun <T> RaftChoiceList(

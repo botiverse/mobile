@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -36,6 +37,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -185,6 +187,7 @@ internal const val ACTION_CARD_FORM_PAGE_TURN_SETTLE_MS: Long = 500L
 internal const val ACTION_CARD_FORM_UNDO_SETTLE_MS: Long = 500L
 
 internal const val ACTION_CARD_FORM_UNDO_ROW_TAG: String = "action_card_form_undo_row"
+internal const val ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG: String = "action_card_form_undo_announcement"
 internal const val ACTION_CARD_FORM_DISCARD_DIALOG_TAG: String = "action_card_form_discard_dialog"
 internal const val ACTION_CARD_CHOICE_OTHER_FOOTER_TAG: String = "action_card_choice_other_footer"
 
@@ -531,36 +534,68 @@ internal fun RaftActionCardFormSheet(
     }
 }
 
-/** "Submitted" + outline "Undo" inline row shared by the centred footer's start slot and the phone sheet's head (web `QuestionSubmittedUndo`, slock #17654, #20362). */
+/**
+ * Undo controls while a question answer waits for [QUESTION_SUBMIT_UNDO_MS] (web
+ * `QuestionSubmittedUndo`, raft-design #1753, slock #17654 / #20362):
+ * - Centred footer (`inPhoneHeader = false`): "Submitted" + outline "Undo" in one polite live region.
+ * - Phone sheet head (`inPhoneHeader = true`): only the compact "Undo" button (no visible
+ *   "Submitted" text so the title keeps its space), paired with a separate 0dp polite announcement
+ *   node so screen readers still announce "Submitted" without altering the button's spoken label.
+ */
 @Composable
 private fun ActionCardQuestionSubmittedUndoContent(
     onUndo: () -> Unit,
     modifier: Modifier = Modifier,
     inPhoneHeader: Boolean = false,
 ) {
-    Row(
-        modifier =
-            modifier
-                .testTag(ACTION_CARD_FORM_UNDO_ROW_TAG)
-                .semantics { liveRegion = LiveRegionMode.Polite },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        RaftText(
-            stringResource(Res.string.action_card_question_submitted),
-            modifier = Modifier.weight(1f, fill = false),
-            style = RaftTheme.typography.callout,
-            color = RaftTheme.colors.foregroundMuted,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
-        RaftButton(
-            size = RaftButtonSize.Compact,
-            text = stringResource(Res.string.action_card_question_undo),
-            onClick = onUndo,
-            widenTouchTarget = inPhoneHeader,
-        )
+    val submittedText = stringResource(Res.string.action_card_question_submitted)
+    val undoText = stringResource(Res.string.action_card_question_undo)
+    if (inPhoneHeader) {
+        Row(
+            modifier = modifier.testTag(ACTION_CARD_FORM_UNDO_ROW_TAG),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(0.dp)
+                    .testTag(ACTION_CARD_FORM_UNDO_ANNOUNCEMENT_TAG)
+                    .semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = submittedText
+                    },
+            )
+            RaftButton(
+                size = RaftButtonSize.Compact,
+                text = undoText,
+                onClick = onUndo,
+                widenTouchTarget = true,
+            )
+        }
+    } else {
+        Row(
+            modifier =
+                modifier
+                    .testTag(ACTION_CARD_FORM_UNDO_ROW_TAG)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RaftText(
+                submittedText,
+                modifier = Modifier.weight(1f, fill = false),
+                style = RaftTheme.typography.callout,
+                color = RaftTheme.colors.foregroundMuted,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+            RaftButton(
+                size = RaftButtonSize.Compact,
+                text = undoText,
+                onClick = onUndo,
+                widenTouchTarget = false,
+            )
+        }
     }
 }
 
