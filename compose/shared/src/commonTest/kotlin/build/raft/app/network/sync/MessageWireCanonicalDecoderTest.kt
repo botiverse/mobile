@@ -72,7 +72,7 @@ class MessageWireCanonicalDecoderTest {
     }
 
     @Test
-    fun attachmentStickerDecodesIntoCanonicalRowAndAppMessage() {
+    fun legacyAttachmentStickerFieldsAreIgnoredAndDecodeAsPlainAttachments() {
         val attachments = kotlinx.serialization.json.buildJsonArray {
             add(
                 buildJsonObject {
@@ -105,12 +105,9 @@ class MessageWireCanonicalDecoderTest {
         val decoded = assertNotNull(
             decodeCanonicalMessageWire(requiredRow("attachments" to attachments), ProductionFace.MessageNew)
         )
-        val firstWire = decoded.row.attachments[0].sticker
-        assertEquals(
-            build.raft.app.canonical.message.CanonicalAttachmentStickerWire("raft.otters", 1, "thumbs-up"),
-            firstWire,
-        )
-        assertNull(decoded.row.attachments[1].sticker)
+        assertEquals(2, decoded.row.attachments.size)
+        assertEquals("att-1", decoded.row.attachments[0].id)
+        assertEquals("att-2", decoded.row.attachments[1].id)
         val appMsg = assertNotNull(decoded.row.toAppMessage(diagnostics = {}))
         assertEquals(2, appMsg.attachments.size)
         assertEquals("thumbs-up.webp", appMsg.attachments[0].name)

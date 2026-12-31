@@ -311,6 +311,12 @@
         "nullable": false
       },
       {
+        "name": "hasThumbnail",
+        "wireType": "boolean",
+        "nullable": false,
+        "optionalKey": true
+      },
+      {
         "name": "height",
         "wireType": "number",
         "nullable": true
@@ -326,21 +332,9 @@
         "nullable": false
       },
       {
-        "name": "presentation",
-        "wireType": "string-union-raw",
-        "nullable": false,
-        "optionalKey": true
-      },
-      {
         "name": "sizeBytes",
         "wireType": "number",
         "nullable": false
-      },
-      {
-        "name": "sticker",
-        "wireType": "object<attachmentSticker>",
-        "nullable": false,
-        "optionalKey": true
       },
       {
         "name": "thumbnailUrl",
@@ -428,23 +422,6 @@
         "name": "hostSource",
         "wireType": "object<hostSource>",
         "nullable": true
-      }
-    ],
-    "attachmentSticker": [
-      {
-        "name": "packId",
-        "wireType": "string",
-        "nullable": false
-      },
-      {
-        "name": "stickerId",
-        "wireType": "string",
-        "nullable": false
-      },
-      {
-        "name": "version",
-        "wireType": "number",
-        "nullable": false
       }
     ],
     "commentRefHostSource": [

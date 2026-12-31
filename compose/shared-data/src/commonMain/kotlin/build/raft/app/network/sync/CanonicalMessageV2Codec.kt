@@ -244,11 +244,7 @@ private fun validateExactV2Shape(root: JsonObject): String? {
     val attachments = fact["attachments"] as? JsonArray ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
     if (attachments.any { element ->
             val obj = element as? JsonObject ?: return@any true
-            if (!obj.hasBaseAndNonNullOptionalKeys(CANONICAL_ATTACHMENT_BASE_KEYS, CANONICAL_ATTACHMENT_OPTIONAL_KEYS)) {
-                return@any true
-            }
-            val sticker = obj["sticker"]
-            sticker != null && (sticker as? JsonObject)?.hasExactKeys("packId", "version", "stickerId") != true
+            !obj.hasBaseAndNonNullOptionalKeys(CANONICAL_ATTACHMENT_BASE_KEYS, CANONICAL_ATTACHMENT_OPTIONAL_KEYS)
         }
     ) return CANONICAL_MESSAGE_V2_EXACT_KEYS
     val reactions = fact["reactions"] as? JsonArray ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
@@ -277,7 +273,7 @@ private val CANONICAL_ATTACHMENT_BASE_KEYS = setOf(
     "id", "filename", "mimeType", "sizeBytes", "width", "height", "thumbnailUrl",
 )
 private val CANONICAL_ATTACHMENT_OPTIONAL_KEYS = setOf(
-    "hasThumbnail", "presentation", "sticker", "videoEncoding",
+    "hasThumbnail", "videoEncoding",
 )
 
 /** Optional `$.fact` key (RFC 077): present only on a retracted message. */

@@ -1,7 +1,6 @@
 package build.raft.app.network.sync
 
 import build.raft.app.RaftCoreInternalApi
-import build.raft.app.canonical.message.CanonicalAttachmentStickerWire
 import build.raft.app.canonical.message.CanonicalAttachmentWire
 import build.raft.app.canonical.message.CanonicalCommentHostSourceWire
 import build.raft.app.canonical.message.CanonicalCommentRefWire
@@ -122,12 +121,6 @@ data class CanonicalAttachmentV1(
     val hasThumbnail: Boolean? = null,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val presentation: String? = null,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val sticker: CanonicalAttachmentStickerWire? = null,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val videoEncoding: String? = null,
 )
 
@@ -213,7 +206,7 @@ fun CanonicalMessageRow.toPersistedV1(): CanonicalMessagePersistedV1 = Canonical
     senderMembershipStatus = senderMembershipStatus,
     mentions = mentions.map { CanonicalMentionV1(it.id, it.name, it.type) },
     attachments = attachments.map {
-        CanonicalAttachmentV1(it.id, it.filename, it.mimeType, it.sizeBytes, it.width, it.height, it.thumbnailUrl, it.hasThumbnail, it.presentation, it.sticker, it.videoEncoding)
+        CanonicalAttachmentV1(it.id, it.filename, it.mimeType, it.sizeBytes, it.width, it.height, it.thumbnailUrl, it.hasThumbnail, it.videoEncoding)
     },
     reactions = reactions.map { CanonicalReactionV1(it.emoji, it.count, it.reactorIds, it.reactorNames) },
     commentRef = commentRef?.let { ref ->
@@ -273,7 +266,7 @@ fun CanonicalMessagePersistedV1.toCanonicalRow(): CanonicalMessageRow = Canonica
     senderMembershipStatus = senderMembershipStatus,
     mentions = mentions.map { CanonicalMentionWire(it.id, it.name, it.type) },
     attachments = attachments.map {
-        CanonicalAttachmentWire(it.id, it.filename, it.mimeType, it.sizeBytes, it.width, it.height, it.thumbnailUrl, it.hasThumbnail, it.presentation, it.sticker, it.videoEncoding)
+        CanonicalAttachmentWire(it.id, it.filename, it.mimeType, it.sizeBytes, it.width, it.height, it.thumbnailUrl, it.hasThumbnail, it.videoEncoding)
     },
     reactions = reactions.map { CanonicalReactionWire(it.emoji, it.count, it.reactorIds, it.reactorNames) },
     commentRef = commentRef?.let { ref ->
