@@ -241,7 +241,7 @@
     <string name="settings_step_up_passkey_failed">Não foi possível concluir a verificação com a chave de acesso. Verifique sua conexão de rede e tente novamente, ou use outro método.</string>
     <string name="settings_step_up_failed">Não foi possível verificar. Tente novamente.</string>
     <string name="settings_step_up_lost_device_description">Desconectar um dispositivo perdido e o que ele aprovou exige passar pela segunda etapa de novo. A verificação vale por 10 minutos.</string>
-    <string name="settings_step_up_lost_authenticator">Perdeu o dispositivo com seu app autenticador?</string>
+    <string name="settings_step_up_lost_authenticator">Não consegue usar seu app autenticador ou sua chave de acesso?</string>
     <string name="settings_step_up_recovery_title">Não consegue verificar?</string>
     <string name="settings_step_up_recovery_backup_codes_first">Um código de backup substitui seu app autenticador ou sua chave de acesso.</string>
     <string name="settings_step_up_recovery_email_description">Podemos enviar por e-mail um link que redefine a verificação em duas etapas. Para sua segurança, a redefinição leva 72 horas, e você pode cancelá-la em qualquer navegador em que sua sessão ainda esteja ativa.</string>
@@ -435,13 +435,13 @@
     <string name="settings_account_two_step_signs_out_notice">Ao ativar, você sai da conta nos outros navegadores. Os computadores e a CLI do raft continuam conectados.</string>
     <string name="settings_account_two_step_unavailable">A verificação em duas etapas não está disponível no momento. Tente novamente mais tarde.</string>
     <string name="settings_account_two_step_enabled_notice">A verificação em duas etapas está ativada.</string>
-    <string name="settings_account_two_step_codes_description">Guarde estes códigos de backup em um lugar seguro. Se não puder usar seu app autenticador, cada código permite entrar uma vez. Eles não serão exibidos novamente.</string>
+    <string name="settings_account_two_step_codes_description">Guarde estes códigos de backup em um lugar seguro. Se não puder usar seu app autenticador ou sua chave de acesso, cada código permite entrar uma vez. Eles não serão exibidos novamente.</string>
     <string name="settings_account_two_step_new_codes_title">Novos códigos de backup</string>
     <string name="settings_account_two_step_regenerate_title">Gerar novos códigos de backup?</string>
     <string name="settings_account_two_step_regenerate_description">Seus códigos de backup antigos param de funcionar imediatamente, e você sai da conta nos outros navegadores. Os computadores e a CLI do raft continuam conectados. Você receberá 10 novos para guardar.</string>
     <string name="settings_account_two_step_turn_off_title">Desativar a verificação em duas etapas?</string>
     <string name="settings_account_two_step_turn_off_description">Para entrar, será pedida apenas sua senha ou sua conta conectada. Seu app autenticador e seus códigos de backup deixam de funcionar. Você sai da conta nos outros navegadores. Os computadores e a CLI do raft continuam conectados.</string>
-    <string name="settings_account_two_step_turn_off_description_passkeys">Para entrar, será pedida apenas sua senha ou sua conta conectada. Seu app autenticador e seus códigos de backup deixam de funcionar; suas chaves de acesso continuam valendo. Você sai da conta nos outros navegadores. Os computadores e a CLI do raft continuam conectados.</string>
+    <string name="settings_account_two_step_turn_off_description_passkeys">Para entrar, será pedida apenas sua senha ou sua conta conectada. Seus códigos de backup e seu app autenticador, se configurado, deixam de funcionar; suas chaves de acesso continuam valendo. Você sai da conta nos outros navegadores. Os computadores e a CLI do raft continuam conectados.</string>
     <string name="settings_account_two_step_disabled_toast">Verificação em duas etapas desativada</string>
     <string name="settings_account_two_step_choose">Escolher</string>
     <string name="settings_account_two_step_choose_passkey_title">Chave de acesso</string>

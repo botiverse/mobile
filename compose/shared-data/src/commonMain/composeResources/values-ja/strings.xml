@@ -241,7 +241,7 @@
     <string name="settings_step_up_passkey_failed">パスキーの確認を完了できませんでした。ネットワーク接続を確認してもう一度試すか、別の方法を使用してください。</string>
     <string name="settings_step_up_failed">確認できませんでした。もう一度お試しください。</string>
     <string name="settings_step_up_lost_device_description">なくしたデバイスをログアウトし、そのデバイスが承認したものを切断するには、改めて 2 段階目の認証が必要です。認証は 10 分間有効です。</string>
-    <string name="settings_step_up_lost_authenticator">認証アプリの入ったデバイスをなくしましたか？</string>
+    <string name="settings_step_up_lost_authenticator">認証アプリやパスキーを使えませんか？</string>
     <string name="settings_step_up_recovery_title">認証できませんか？</string>
     <string name="settings_step_up_recovery_backup_codes_first">認証アプリやパスキーの代わりに、バックアップコードを使用できます。</string>
     <string name="settings_step_up_recovery_email_description">2 段階認証をリセットするためのリンクをメールでお送りできます。安全のため、リセットの完了までには 72 時間かかります。その間は、ログイン中のどのブラウザーからでもリセットを取り消せます。</string>
@@ -435,13 +435,13 @@
     <string name="settings_account_two_step_signs_out_notice">オンにすると、ほかのブラウザーからはログアウトされます。コンピューターと raft CLI の接続は維持されます。</string>
     <string name="settings_account_two_step_unavailable">現在、2 段階認証を利用できません。しばらくしてからもう一度お試しください。</string>
     <string name="settings_account_two_step_enabled_notice">2 段階認証がオンになりました。</string>
-    <string name="settings_account_two_step_codes_description">これらのバックアップコードを安全な場所に保管してください。認証アプリを使えないときは、各コードで 1 回ずつログインできます。コードが再び表示されることはありません。</string>
+    <string name="settings_account_two_step_codes_description">これらのバックアップコードを安全な場所に保管してください。認証アプリやパスキーを使えないときは、各コードで 1 回ずつログインできます。コードが再び表示されることはありません。</string>
     <string name="settings_account_two_step_new_codes_title">新しいバックアップコード</string>
     <string name="settings_account_two_step_regenerate_title">バックアップコードを再生成しますか？</string>
     <string name="settings_account_two_step_regenerate_description">古いバックアップコードはすぐに使えなくなり、ほかのブラウザーからはログアウトされます。コンピューターと raft CLI の接続は維持されます。新しいコードが 10 個発行されるので、保管してください。</string>
     <string name="settings_account_two_step_turn_off_title">2 段階認証をオフにしますか？</string>
     <string name="settings_account_two_step_turn_off_description">ログイン時には、パスワードまたは連携アカウントのみが求められます。認証アプリとバックアップコードは使えなくなります。ほかのブラウザーからはログアウトされます。コンピューターと raft CLI の接続は維持されます。</string>
-    <string name="settings_account_two_step_turn_off_description_passkeys">ログイン時には、パスワードまたは連携アカウントのみが求められます。認証アプリとバックアップコードは使えなくなりますが、パスキーは残ります。ほかのブラウザーからはログアウトされます。コンピューターと raft CLI の接続は維持されます。</string>
+    <string name="settings_account_two_step_turn_off_description_passkeys">ログイン時には、パスワードまたは連携アカウントのみが求められます。バックアップコードと、設定済みの場合は認証アプリも使えなくなりますが、パスキーは残ります。ほかのブラウザーからはログアウトされます。コンピューターと raft CLI の接続は維持されます。</string>
     <string name="settings_account_two_step_disabled_toast">2 段階認証をオフにしました</string>
     <string name="settings_account_two_step_choose">選択</string>
     <string name="settings_account_two_step_choose_passkey_title">パスキー</string>

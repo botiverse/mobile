@@ -108,6 +108,8 @@ import kotlinx.coroutines.launch
 @RaftCoreInternalApi sealed interface SharedSignedInDevicesIntent {
     /** The page shown, the app back in the foreground, Try again. */
     data object Refresh : SharedSignedInDevicesIntent
+    /** Two-step verification or passkeys changed and may have signed other devices out (slock#20388). */
+    data object ReloadAfterSecurityChange : SharedSignedInDevicesIntent
     /** The account's password state and address (Account settings): the proof dialogs need them. */
     data class AccountKnown(val passwordConfigured: Boolean?, val email: String?) : SharedSignedInDevicesIntent
     data class OpenSignOut(val device: SignedInDevice) : SharedSignedInDevicesIntent
@@ -142,9 +144,10 @@ private sealed interface SignedInDevicesSendOutcome {
  * keep the rows on a failure. Signing out asks for the proof the server refuses without: 403
  * `reauth_required` opens the password dialog (or, without a password, says to sign in again) and
  * sends again; 403 `second_factor_step_up_required` (`lost_device` only) goes through the app's
- * "Verify it's you" ([SecondFactorStepUpCoordinator.runSigningOut], with "Lost the device with your
- * authenticator?"), each at most once. A sign-in already gone (`session_not_found`,
- * `current_session`) closes the question quietly; the list is read again after every sign-out.
+ * "Verify it's you" ([SecondFactorStepUpCoordinator.runSigningOut], with "Can't use your
+ * authenticator app or passkey?"), each at most once. A sign-in already gone (`session_not_found`,
+ * `current_session`) closes the question quietly; the list is read again after every sign-out and
+ * after every two-step or passkey change.
  */
 @RaftCoreInternalApi class SharedSignedInDevicesStore(
     private val dataSource: SignedInDevicesDataSource,
@@ -181,7 +184,8 @@ private sealed interface SignedInDevicesSendOutcome {
 
     fun dispatch(intent: SharedSignedInDevicesIntent) {
         when (intent) {
-            SharedSignedInDevicesIntent.Refresh -> refresh()
+            SharedSignedInDevicesIntent.Refresh -> refresh(force = false)
+            SharedSignedInDevicesIntent.ReloadAfterSecurityChange -> refresh(force = true)
             is SharedSignedInDevicesIntent.AccountKnown -> {
                 passwordConfigured = intent.passwordConfigured
                 email = intent.email?.takeIf { it.isNotBlank() }
@@ -221,21 +225,51 @@ private sealed interface SignedInDevicesSendOutcome {
         if (next != current) mutableState.value = next
     }
 
-    private fun refresh() {
-        if (refreshJob?.isActive == true) return
+    private fun refresh(force: Boolean = false) {
+        if (!force && refreshJob?.isActive == true) return
+        if (force) refreshJob?.cancel()
         update { it.copy(loading = true) }
         refreshJob =
             scope.launch {
                 when (val result = dataSource.list()) {
                     is DataResult.Content -> {
                         val list = result.data
+                        var shouldFetchOthersPreview = false
+                        var shouldCancelPreview = false
                         update { state ->
                             if (list == null) {
-                                cancelDisconnectPreview()
+                                shouldCancelPreview = true
                                 SharedSignedInDevicesState(unavailable = true)
                             } else {
-                                state.copy(list = list, unavailable = false, loading = false, loadFailed = false)
+                                val nextSignOut =
+                                    state.signOut?.let { dialog ->
+                                        if (dialog.submitting) {
+                                            dialog
+                                        } else {
+                                            reconcileSignOutDialog(dialog, list).also { reconciled ->
+                                                if (reconciled.target !is SignedInDevicesSignOutTarget.One) {
+                                                    if (reconciled.reach.computers <= 0) {
+                                                        shouldCancelPreview = true
+                                                    } else if (reconciled.disconnectPreview == null && previewJob?.isActive != true) {
+                                                        shouldFetchOthersPreview = true
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                state.copy(
+                                    list = list,
+                                    signOut = nextSignOut,
+                                    unavailable = false,
+                                    loading = false,
+                                    loadFailed = false,
+                                )
                             }
+                        }
+                        if (shouldCancelPreview) {
+                            cancelDisconnectPreview()
+                        } else if (shouldFetchOthersPreview) {
+                            fetchDisconnectPreview(SignedInDisconnectPreviewTarget.LostDeviceOthers)
                         }
                     }
                     // A failed re-read keeps the rows on screen.
@@ -244,10 +278,72 @@ private sealed interface SignedInDevicesSendOutcome {
             }
     }
 
+    /**
+     * Reconciles an open sign-out dialog against a reloaded list (slock#20388):
+     * - `Others` keeps its question even when the other sign-ins are gone (never turns into
+     *   `Leftovers`'s `Disconnect`, which sends `lost_device`).
+     * - `Leftovers` escalates to `Others` (`Sign out`) if another sign-in is now listed, so it
+     *   cannot silently disconnect a newly listed device without asking.
+     */
+    private fun reconcileSignOutDialog(
+        dialog: SignedInDevicesSignOutDialog,
+        list: SignedInDeviceList?,
+    ): SignedInDevicesSignOutDialog {
+        if (list == null) return dialog
+        return when (dialog.target) {
+            is SignedInDevicesSignOutTarget.One -> dialog
+            SignedInDevicesSignOutTarget.Others -> {
+                val nextReach = list.othersLostDeviceReach
+                dialog.copy(
+                    reach = nextReach,
+                    disconnectPreview = if (nextReach.computers > 0) dialog.disconnectPreview else null,
+                )
+            }
+            SignedInDevicesSignOutTarget.Leftovers -> {
+                val nextReach = list.othersLostDeviceReach
+                val nextTarget =
+                    if (list.othersListed) {
+                        SignedInDevicesSignOutTarget.Others
+                    } else {
+                        SignedInDevicesSignOutTarget.Leftovers
+                    }
+                dialog.copy(
+                    target = nextTarget,
+                    reach = nextReach,
+                    reason = if (nextTarget == SignedInDevicesSignOutTarget.Others) SignedInDeviceRevokeReason.SignOut else dialog.reason,
+                    disconnectPreview = if (nextReach.computers > 0) dialog.disconnectPreview else null,
+                )
+            }
+        }
+    }
+
     private fun cancelDisconnectPreview() {
         previewGeneration++
         previewJob?.cancel()
         previewJob = null
+    }
+
+    private fun previewTargetFor(target: SignedInDevicesSignOutTarget): SignedInDisconnectPreviewTarget =
+        when (target) {
+            is SignedInDevicesSignOutTarget.One -> SignedInDisconnectPreviewTarget.LostDeviceOne(target.device.id)
+            SignedInDevicesSignOutTarget.Others,
+            SignedInDevicesSignOutTarget.Leftovers -> SignedInDisconnectPreviewTarget.LostDeviceOthers
+        }
+
+    private fun fetchDisconnectPreview(previewTarget: SignedInDisconnectPreviewTarget) {
+        val generation = ++previewGeneration
+        previewJob?.cancel()
+        previewJob =
+            scope.launch {
+                val preview = dataSource.disconnectPreview(previewTarget)
+                if (previewGeneration != generation) return@launch
+                update { state ->
+                    val dialog =
+                        state.signOut?.takeIf { previewTargetFor(it.target) == previewTarget && it.reach.computers > 0 }
+                            ?: return@update state
+                    state.copy(signOut = dialog.copy(disconnectPreview = preview))
+                }
+            }
     }
 
     private fun openSignOut(target: SignedInDevicesSignOutTarget) {
@@ -262,22 +358,7 @@ private sealed interface SignedInDevicesSendOutcome {
         update { it.copy(signOut = SignedInDevicesSignOutDialog(target = target, reach = reach)) }
         // Read the named preview only when at least one Computer is counted (`slock#17081`).
         if (reach.computers <= 0) return
-        val generation = ++previewGeneration
-        val previewTarget =
-            when (target) {
-                is SignedInDevicesSignOutTarget.One -> SignedInDisconnectPreviewTarget.LostDeviceOne(target.device.id)
-                SignedInDevicesSignOutTarget.Others,
-                SignedInDevicesSignOutTarget.Leftovers -> SignedInDisconnectPreviewTarget.LostDeviceOthers
-            }
-        previewJob =
-            scope.launch {
-                val preview = dataSource.disconnectPreview(previewTarget)
-                if (previewGeneration != generation) return@launch
-                update { state ->
-                    val dialog = state.signOut?.takeIf { it.target == target } ?: return@update state
-                    state.copy(signOut = dialog.copy(disconnectPreview = preview))
-                }
-            }
+        fetchDisconnectPreview(previewTargetFor(target))
     }
 
     private fun confirm() {
@@ -299,38 +380,79 @@ private sealed interface SignedInDevicesSendOutcome {
                         val notice = outcome.notice
                         cancelDisconnectPreview()
                         update { it.copy(signOut = null, notice = notice) }
-                        refresh()
+                        refresh(force = true)
                     }
                     is SignedInDevicesSendOutcome.Failed ->
                         if (outcome.serverCode in SIGNED_IN_DEVICES_GONE_CODES) {
                             // Gone meanwhile (signed out elsewhere, expired): the list catches up, nothing to say.
                             cancelDisconnectPreview()
                             update { it.copy(signOut = null) }
-                            refresh()
+                            refresh(force = true)
                         } else {
+                            var shouldFetchOthersPreview = false
+                            var shouldCancelPreview = false
                             update { state ->
-                                state.copy(
-                                    signOut =
-                                        state.signOut?.copy(
-                                            submitting = false,
-                                            failed = true,
-                                            signOutUnconfirmed = outcome.primaryUnavailable,
-                                        )
-                                )
+                                val nextDialog =
+                                    state.signOut?.let { open ->
+                                        reconcileSignOutDialog(
+                                            open.copy(
+                                                submitting = false,
+                                                failed = true,
+                                                signOutUnconfirmed = outcome.primaryUnavailable,
+                                            ),
+                                            state.list,
+                                        ).also { reconciled ->
+                                            if (reconciled.target !is SignedInDevicesSignOutTarget.One) {
+                                                if (reconciled.reach.computers <= 0) {
+                                                    shouldCancelPreview = true
+                                                } else if (reconciled.disconnectPreview == null && previewJob?.isActive != true) {
+                                                    shouldFetchOthersPreview = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                state.copy(signOut = nextDialog)
+                            }
+                            if (shouldCancelPreview) {
+                                cancelDisconnectPreview()
+                            } else if (shouldFetchOthersPreview) {
+                                fetchDisconnectPreview(SignedInDisconnectPreviewTarget.LostDeviceOthers)
                             }
                         }
                     // Closed the password or "Verify it's you": nothing happened; the choice stays open.
                     SignedInDevicesSendOutcome.Abandoned,
-                    SignedInDevicesSendOutcome.SignOutInstead ->
-                        update { state -> state.copy(signOut = state.signOut?.copy(submitting = false)) }
+                    SignedInDevicesSendOutcome.SignOutInstead -> {
+                        var shouldFetchOthersPreview = false
+                        var shouldCancelPreview = false
+                        update { state ->
+                            val nextDialog =
+                                state.signOut?.let { open ->
+                                    reconcileSignOutDialog(open.copy(submitting = false), state.list).also { reconciled ->
+                                        if (reconciled.target !is SignedInDevicesSignOutTarget.One) {
+                                            if (reconciled.reach.computers <= 0) {
+                                                shouldCancelPreview = true
+                                            } else if (reconciled.disconnectPreview == null && previewJob?.isActive != true) {
+                                                shouldFetchOthersPreview = true
+                                            }
+                                        }
+                                    }
+                                }
+                            state.copy(signOut = nextDialog)
+                        }
+                        if (shouldCancelPreview) {
+                            cancelDisconnectPreview()
+                        } else if (shouldFetchOthersPreview) {
+                            fetchDisconnectPreview(SignedInDisconnectPreviewTarget.LostDeviceOthers)
+                        }
+                    }
                 }
             }
     }
 
     /** Sends [reason] for [target] with the proof it asks for, and says what happened. */
     private suspend fun send(target: SignedInDevicesSignOutTarget, reason: SignedInDeviceRevokeReason): SignedInDevicesSendOutcome {
-        val othersListed = mutableState.value.list?.othersListed == true
-        val recovery = recoveryFor(target, reason, othersListed)
+        val leftovers = target == SignedInDevicesSignOutTarget.Leftovers
+        val recovery = recoveryFor(target, reason, leftovers)
         return when (target) {
             is SignedInDevicesSignOutTarget.One ->
                 when (val proven = withProof(recovery) { dataSource.revoke(target.device.id, reason) }) {
@@ -351,7 +473,7 @@ private sealed interface SignedInDevicesSendOutcome {
                         val pending = proven.value.cascade == SignedInDeviceCascade.Pending
                         SignedInDevicesSendOutcome.Done(
                             when {
-                                !othersListed -> SignedInDevicesNotice.LeftoversDone(pending)
+                                leftovers -> SignedInDevicesNotice.LeftoversDone(pending)
                                 proven.value.cascade == SignedInDeviceCascade.Done -> SignedInDevicesNotice.SignedOutAllLost(pending)
                                 else -> SignedInDevicesNotice.SignedOutAll(proven.value.revoked, pending)
                             }
@@ -371,12 +493,12 @@ private sealed interface SignedInDevicesSendOutcome {
     private fun recoveryFor(
         target: SignedInDevicesSignOutTarget,
         reason: SignedInDeviceRevokeReason,
-        othersListed: Boolean,
+        leftovers: Boolean,
     ): SecondFactorStepUpRecovery? {
         val address = email ?: return null
         val password = passwordConfigured != false
         val lostDevice =
-            if (reason == SignedInDeviceRevokeReason.LostDevice && (target is SignedInDevicesSignOutTarget.One || othersListed)) {
+            if (reason == SignedInDeviceRevokeReason.LostDevice && !leftovers) {
                 SecondFactorStepUpLostDevice(
                     signOut =
                         when {

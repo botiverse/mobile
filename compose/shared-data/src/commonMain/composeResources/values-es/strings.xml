@@ -241,7 +241,7 @@
     <string name="settings_step_up_passkey_failed">No se pudo completar la verificación con la llave de acceso. Comprueba tu conexión de red e inténtalo de nuevo, o usa otro método.</string>
     <string name="settings_step_up_failed">No se pudo verificar. Inténtalo de nuevo.</string>
     <string name="settings_step_up_lost_device_description">Para cerrar la sesión de un dispositivo perdido y desconectar lo que aprobó tienes que volver a completar el segundo paso. Es válido durante 10 minutos.</string>
-    <string name="settings_step_up_lost_authenticator">¿Perdiste el dispositivo con tu app de autenticación?</string>
+    <string name="settings_step_up_lost_authenticator">¿No puedes usar tu app de autenticación o tu llave de acceso?</string>
     <string name="settings_step_up_recovery_title">¿No puedes verificar tu identidad?</string>
     <string name="settings_step_up_recovery_backup_codes_first">Un código de respaldo sirve en lugar de tu app de autenticación o tu llave de acceso.</string>
     <string name="settings_step_up_recovery_email_description">Podemos enviarte por correo un enlace para restablecer la verificación en dos pasos. Por tu seguridad, el restablecimiento tarda 72 horas, y puedes cancelarlo desde cualquier navegador donde aún tengas la sesión iniciada.</string>
@@ -435,13 +435,13 @@
     <string name="settings_account_two_step_signs_out_notice">Al activarla, se cerrará tu sesión en tus otros navegadores. Las computadoras y la CLI de raft seguirán conectadas.</string>
     <string name="settings_account_two_step_unavailable">La verificación en dos pasos no está disponible en este momento. Inténtalo de nuevo más tarde.</string>
     <string name="settings_account_two_step_enabled_notice">La verificación en dos pasos está activada.</string>
-    <string name="settings_account_two_step_codes_description">Guarda estos códigos de respaldo en un lugar seguro. Si no puedes usar tu app de autenticación, cada código te permite iniciar sesión una vez. No volverás a verlos.</string>
+    <string name="settings_account_two_step_codes_description">Guarda estos códigos de respaldo en un lugar seguro. Si no puedes usar tu app de autenticación o tu llave de acceso, cada código te permite iniciar sesión una vez. No volverás a verlos.</string>
     <string name="settings_account_two_step_new_codes_title">Nuevos códigos de respaldo</string>
     <string name="settings_account_two_step_regenerate_title">¿Regenerar los códigos de respaldo?</string>
     <string name="settings_account_two_step_regenerate_description">Tus códigos de respaldo anteriores dejarán de funcionar de inmediato y se cerrará tu sesión en tus otros navegadores. Las computadoras y la CLI de raft seguirán conectadas. Recibirás 10 nuevos para guardar.</string>
     <string name="settings_account_two_step_turn_off_title">¿Desactivar la verificación en dos pasos?</string>
     <string name="settings_account_two_step_turn_off_description">Para iniciar sesión solo se pedirá tu contraseña o tu cuenta conectada. Tu app de autenticación y tus códigos de respaldo dejarán de funcionar. Se cerrará tu sesión en tus otros navegadores. Las computadoras y la CLI de raft seguirán conectadas.</string>
-    <string name="settings_account_two_step_turn_off_description_passkeys">Para iniciar sesión solo se pedirá tu contraseña o tu cuenta conectada. Tu app de autenticación y tus códigos de respaldo dejarán de funcionar; tus llaves de acceso se conservan. Se cerrará tu sesión en tus otros navegadores. Las computadoras y la CLI de raft seguirán conectadas.</string>
+    <string name="settings_account_two_step_turn_off_description_passkeys">Para iniciar sesión solo se pedirá tu contraseña o tu cuenta conectada. Tus códigos de respaldo y tu app de autenticación, si la configuraste, dejarán de funcionar; tus llaves de acceso se conservan. Se cerrará tu sesión en tus otros navegadores. Las computadoras y la CLI de raft seguirán conectadas.</string>
     <string name="settings_account_two_step_disabled_toast">Se desactivó la verificación en dos pasos</string>
     <string name="settings_account_two_step_choose">Elegir</string>
     <string name="settings_account_two_step_choose_passkey_title">Llave de acceso</string>

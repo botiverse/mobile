@@ -241,7 +241,7 @@
     <string name="settings_step_up_passkey_failed">패스키 확인을 완료하지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도하거나 다른 방법을 사용하세요.</string>
     <string name="settings_step_up_failed">확인하지 못했어요. 다시 시도해 주세요.</string>
     <string name="settings_step_up_lost_device_description">잃어버린 기기를 로그아웃하고 그 기기가 승인한 것의 연결을 끊으려면 2단계 인증을 다시 해야 해요. 인증은 10분 동안 유지돼요.</string>
-    <string name="settings_step_up_lost_authenticator">인증 앱이 있는 기기를 잃어버렸나요?</string>
+    <string name="settings_step_up_lost_authenticator">인증 앱이나 패스키를 쓸 수 없나요?</string>
     <string name="settings_step_up_recovery_title">인증할 수 없나요?</string>
     <string name="settings_step_up_recovery_backup_codes_first">인증 앱이나 패스키 대신 백업 코드를 사용할 수 있어요.</string>
     <string name="settings_step_up_recovery_email_description">2단계 인증을 재설정하는 링크를 이메일로 보내 드릴 수 있어요. 안전을 위해 재설정에는 72시간이 걸리고, 그동안 로그인된 상태인 브라우저라면 어디서든 취소할 수 있어요.</string>
@@ -435,13 +435,13 @@
     <string name="settings_account_two_step_signs_out_notice">켜면 다른 브라우저에서는 로그아웃돼요. 컴퓨터와 raft CLI는 연결된 상태로 유지돼요.</string>
     <string name="settings_account_two_step_unavailable">지금은 2단계 인증을 사용할 수 없어요. 잠시 후 다시 시도해 주세요.</string>
     <string name="settings_account_two_step_enabled_notice">2단계 인증이 켜졌어요.</string>
-    <string name="settings_account_two_step_codes_description">이 백업 코드를 안전한 곳에 보관하세요. 인증 앱을 쓸 수 없을 때 코드 하나로 한 번 로그인할 수 있어요. 이 코드는 다시 볼 수 없어요.</string>
+    <string name="settings_account_two_step_codes_description">이 백업 코드를 안전한 곳에 보관하세요. 인증 앱이나 패스키를 쓸 수 없을 때 코드 하나로 한 번 로그인할 수 있어요. 이 코드는 다시 볼 수 없어요.</string>
     <string name="settings_account_two_step_new_codes_title">새 백업 코드</string>
     <string name="settings_account_two_step_regenerate_title">백업 코드를 재생성할까요?</string>
     <string name="settings_account_two_step_regenerate_description">기존 백업 코드는 바로 사용할 수 없게 되고, 다른 브라우저에서는 로그아웃돼요. 컴퓨터와 raft CLI는 연결된 상태로 유지돼요. 보관할 새 코드 10개가 발급돼요.</string>
     <string name="settings_account_two_step_turn_off_title">2단계 인증을 끌까요?</string>
     <string name="settings_account_two_step_turn_off_description">로그인할 때 비밀번호나 연결된 계정만 확인해요. 인증 앱과 백업 코드는 더 이상 작동하지 않아요. 다른 브라우저에서는 로그아웃돼요. 컴퓨터와 raft CLI는 연결된 상태로 유지돼요.</string>
-    <string name="settings_account_two_step_turn_off_description_passkeys">로그인할 때 비밀번호나 연결된 계정만 확인해요. 인증 앱과 백업 코드는 더 이상 작동하지 않고, 패스키는 그대로 유지돼요. 다른 브라우저에서는 로그아웃돼요. 컴퓨터와 raft CLI는 연결된 상태로 유지돼요.</string>
+    <string name="settings_account_two_step_turn_off_description_passkeys">로그인할 때 비밀번호나 연결된 계정만 확인해요. 백업 코드와 설정해 둔 인증 앱은 더 이상 작동하지 않고, 패스키는 그대로 유지돼요. 다른 브라우저에서는 로그아웃돼요. 컴퓨터와 raft CLI는 연결된 상태로 유지돼요.</string>
     <string name="settings_account_two_step_disabled_toast">2단계 인증을 껐어요</string>
     <string name="settings_account_two_step_choose">선택</string>
     <string name="settings_account_two_step_choose_passkey_title">패스키</string>
