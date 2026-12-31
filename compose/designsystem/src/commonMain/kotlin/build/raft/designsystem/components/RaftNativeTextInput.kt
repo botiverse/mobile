@@ -13,11 +13,17 @@ import androidx.compose.runtime.staticCompositionLocalOf
 val LocalRaftUseNativeTextInput = staticCompositionLocalOf { false }
 
 /**
- * Returns these [KeyboardOptions] configured for native platform text input when [enabled] is
- * `true` on platforms that support it (iOS/iPadOS), preserving all existing fields (`imeAction`,
- * `autoCorrectEnabled`, `capitalization`, `keyboardType`, `showKeyboardOnFocus`, `hintLocales`).
+ * Returns these [KeyboardOptions] configured with Raft's platform text-input options on platforms
+ * that support them (iOS/iPadOS), preserving all existing fields (`imeAction`,
+ * `autoCorrectEnabled`, `capitalization`, `keyboardType`, `showKeyboardOnFocus`, `hintLocales`):
  *
- * - When [enabled] is `false`, returns `this` unchanged.
+ * - On iOS/iPadOS, non-credential fields (anything other than `KeyboardType.Password`,
+ *   `KeyboardType.NumberPassword`, `KeyboardType.Email`, and `KeyboardType.Phone`) explicitly set
+ *   `textContentType("")` so UIKit's AutoFill heuristics do not offer domain-associated password
+ *   or one-time verification code suggestions (e.g. Bitwarden / Passwords) above the keyboard on
+ *   general chat composers and search bars (`#proj-mobile:#785`).
+ * - When [enabled] is `true` on iOS/iPadOS, also opts into Compose Multiplatform's native UIKit
+ *   text input (`usingNativeTextInput(true)`).
  * - If the caller already supplied a non-null [KeyboardOptions.platformImeOptions], preserves it
  *   unchanged rather than clobbering caller-specific platform options.
  * - On non-iOS platforms (Android, Desktop), always returns `this` unchanged.
