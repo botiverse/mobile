@@ -146,6 +146,11 @@ data class AddComputerDialogState(
     val registering: Boolean = false,
     val saving: Boolean = false,
     val canManage: Boolean = true,
+    /**
+     * Web `useAddsOwnComputer` (slock #20326): true when a non-admin member adds a Computer of
+     * their own — the Add Computer dialog title says "Add a computer only you can use".
+     */
+    val addsOwnComputer: Boolean = false,
     val atLimit: Boolean = false,
     val computerCount: Int = 0,
     val maxComputers: Int = -1,
@@ -1434,6 +1439,13 @@ class SharedSettingsDataSource(
     /** The current server plan's display name for Add Computer's limit banner (web `PLAN_CONFIG[plan].displayName`). */
     suspend fun addComputerPlanDisplayName(): String =
         settingsPlanDisplayName(sessionStore.readSession().settingsCurrentServer()?.plan)
+
+    /** Web `useAddsOwnComputer` (slock #20326): `role != null && !capabilities.registerMachines`. */
+    suspend fun addComputerAddsOwnComputer(): Boolean {
+        val server = sessionStore.readSession().settingsCurrentServer() ?: return false
+        val role = server.role?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return !server.toServerSummary().permissions.canManageMachines
+    }
 
     /** `POST /auth/device/describe` for a code typed into Add Computer (DeviceLoginApprovalApi.kt). */
     suspend fun describeDeviceLogin(userCode: String): DataResult<DeviceLoginRequest> =
@@ -3297,12 +3309,14 @@ class SharedSettingsStore(
                     val snapshot = (_state.value.computers as? ScreenLoadState.Content)?.data
                     val commandContext = snapshot?.commandContext ?: dataSource.addComputerCommandContext()
                     val planDisplayName = dataSource.addComputerPlanDisplayName()
+                    val addsOwnComputer = dataSource.addComputerAddsOwnComputer()
                     _state.value = _state.value.copy(
                         addComputerDialog =
                             _state.value.addComputerDialog
                                 ?: _state.value.computers.toAddComputerDialogState(
                                     commandContext = commandContext,
                                     planDisplayName = planDisplayName,
+                                    addsOwnComputer = addsOwnComputer,
                                 )
                     )
                 }
@@ -5855,6 +5869,7 @@ private fun DataResult<SettingsComputersSnapshot>.withAddComputerGate(
             DataResult.Content(
                 data.copy(
                     canAddComputer = effectiveCanAdd,
+                    canManageServer = canManageServer,
                     addComputerUnavailableReason =
                         if (effectiveCanAdd) null else data.addComputerUnavailableReason ?: "server_admin_required"
                 )
@@ -5962,8 +5977,10 @@ private fun DataResult<SettingsComputerDetailSnapshot>.withComputerManageGate(
         userId != null &&
             if (computer.isComputer) computer.attachedByCurrentUser else computer.creatorUserId?.trim() == userId
     return SettingsComputerOwnerPermissions(
-        canTransfer = role == "owner" || role == "admin" || (userId != null && ownerUserId == userId),
-        canClaim = ownerUserId == null && connector
+        // Web ComputerOwnerField / useClaimComputer (slock #20326): a member's own Computer
+        // (`placementEditor == "attacher"`) never transfers or claims owner; Hand over moves it.
+        canTransfer = !computer.isMemberOwnComputer && (role == "owner" || role == "admin" || (userId != null && ownerUserId == userId)),
+        canClaim = !computer.isMemberOwnComputer && ownerUserId == null && connector
     )
 }
 
@@ -5994,7 +6011,8 @@ private fun DataResult<SettingsComputerDetailSnapshot>.withComputerManageGate(
             else ->
                 computer.controlledByCurrentUser ||
                     computer.attachedByCurrentUser ||
-                    (userId != null && computer.creator?.id?.trim() == userId)
+                    (userId != null && computer.creator?.id?.trim() == userId) ||
+                    computer.isOwnMemberComputer(userId)
         }
     return SettingsComputerPermissions(
         canEdit = roleGrantsMachineCapabilities || ownsMachine,
@@ -6033,6 +6051,7 @@ private fun settingsPlanDisplayName(plan: String?): String =
 private fun ScreenLoadState<SettingsComputersSnapshot>.toAddComputerDialogState(
     commandContext: SettingsComputerCommandContext?,
     planDisplayName: String,
+    addsOwnComputer: Boolean = false,
 ): AddComputerDialogState {
     val snapshot = (this as? ScreenLoadState.Content)?.data
     val canManage = snapshot?.canAddComputer ?: false
@@ -6051,6 +6070,7 @@ private fun ScreenLoadState<SettingsComputersSnapshot>.toAddComputerDialogState(
         commandContext = if (openOnCommand) snapshot?.commandContext ?: commandContext else null,
         baseline = if (openOnCommand) computers.map { it.toAddComputerBaselineEntry() } else emptyList(),
         canManage = canManage,
+        addsOwnComputer = addsOwnComputer,
         atLimit = atLimit,
         computerCount = computers.size,
         maxComputers = maxComputers,

@@ -8525,4 +8525,16 @@
     <string name="task_after_notice_deleted_can_start">#%1$s「%2$s」已删除，#%3$s「%4$s」不再在它之后开始。#%3$s 可以开始了。</string>
     <string name="task_after_notice_added">%1$s 把 #%2$s 设为在 #%3$s「%4$s」之后开始。</string>
     <string name="task_after_notice_removed">%1$s 移除了依赖：#%2$s 不再在 #%3$s「%4$s」之后开始。</string>
+    <string name="settings_computers_add_computer_own_only">添加仅自己可用的 Computer</string>
+    <string name="settings_computers_rack_group_whose">谁的 Computer</string>
+    <string name="settings_computers_rack_group_mine">我的</string>
+    <string name="settings_computers_rack_group_shared">共享</string>
+    <string name="settings_computers_rack_group_members">成员的</string>
+    <string name="settings_computers_force_unbind_action">强制解绑</string>
+    <string name="settings_computers_placement_only_you">只有你</string>
+    <string name="settings_computers_placement_unnamed_others_one">另外 %1$d 人</string>
+    <string name="settings_computers_placement_unnamed_others_other">另外 %1$d 人</string>
+    <string name="settings_computers_placement_unnamed_people_one">%1$d 人</string>
+    <string name="settings_computers_placement_unnamed_people_other">%1$d 人</string>
+    <string name="agent_create_on_no_list_nobody">你不在此服务器任何一台 Computer 的名单上。</string>
 </resources>

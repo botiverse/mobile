@@ -29,9 +29,33 @@ package build.raft.app
     val cloudState: String? = null,
     /** False when this Computer's allowed-users list refuses the viewer (`canPlaceAgents: false`, slock #19911). */
     val canPlaceAgents: Boolean = true,
+    /** Server-authoritative per-machine create-agent gate (`canCreateAgents`, slock #20326); null on older servers. */
+    val canCreateAgents: Boolean? = null,
+    /** True when this Computer was added by a member (`placementEditor == "attacher"`, slock #20326). */
+    val isMemberOwnComputer: Boolean = false,
     /** Display name (else handle) of who attached this Computer (`creator`), for refusal copy ("lin can add you"). */
     val creatorName: String? = null,
 )
+
+/**
+ * Web `useCanCreateAgents` (slock #20326): whether the viewer may create an agent somewhere on
+ * this server — by their role (`createAgents`), or on at least one Computer (`canCreateAgents == true`).
+ */
+@RaftCoreInternalApi fun canCreateAgentsOnServer(
+    canCreateAgentsByRole: Boolean,
+    machines: List<SharedCreateAgentMachineOption>,
+): Boolean = canCreateAgentsByRole || machines.any { it.canCreateAgents == true }
+
+/**
+ * Web `useCreateAgentMachines` (slock #20326): owners and admins see every Computer (with refusal
+ * reasons on those that refuse them); a member sees only Computers the server lets them create on
+ * (`canCreateAgents != false`).
+ */
+@RaftCoreInternalApi fun createAgentPickerMachines(
+    machines: List<SharedCreateAgentMachineOption>,
+    canCreateAgentsByRole: Boolean,
+): List<SharedCreateAgentMachineOption> =
+    if (canCreateAgentsByRole) machines else machines.filter { it.canCreateAgents != false }
 
 @RaftCoreInternalApi data class SharedCreateAgentRuntimeModelOption(
     val id: String,

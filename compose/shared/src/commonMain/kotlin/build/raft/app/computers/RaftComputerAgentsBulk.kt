@@ -259,6 +259,10 @@ internal class RaftComputerAgentsBulk(
     val running: (String) -> Boolean,
     val onStart: () -> Unit,
     val onRetryModel: () -> Unit,
+    /** Web `MachineAgentList` (slock #20326): member's own Computer has others' agents they may force-unbind. */
+    val canUnbindOthers: Boolean = false,
+    val isOwnAgent: (SettingsComputerAgentSnapshot) -> Boolean = { true },
+    val onOpenForceUnbind: (() -> Unit)? = null,
 )
 
 /** Runs [action] on the selected agents it applies to, all at once (web `runBulkAction`). */
@@ -447,6 +451,17 @@ internal fun RaftComputerAgentsBulkToolbar(bulk: RaftComputerAgentsBulk, agents:
                 variant = RaftButtonVariant.Default,
                 enabled = idle,
             )
+            if (bulk.canUnbindOthers && bulk.onOpenForceUnbind != null) {
+                val hasSelectedOthers = chosen.any { !bulk.isOwnAgent(it) }
+                RaftButton(
+                    text = stringResource(Res.string.settings_computers_force_unbind_action),
+                    onClick = bulk.onOpenForceUnbind,
+                    variant = RaftButtonVariant.Default,
+                    enabled = idle && hasSelectedOthers,
+                    leadingIcon = { RaftComputersIcon(RaftLucideIconName.Unlink) },
+                    modifier = Modifier.testTag("bulk-unbind-agents-button"),
+                )
+            }
         }
         // Web says why Start and Restart / reset are off in their tooltips; a phone has no hover.
         if (!bulk.computerOnline) {

@@ -37,6 +37,8 @@ internal fun RaftComputerCreateAgentDialog(
     onUpgrade: (() -> Unit)? = null,
     /** Like [onUpgrade], carrying the agent name for Pro seat requests. */
     onUpgradeWithAgentName: ((String) -> Unit)? = null,
+    /** False for a non-admin member creating on Computers only (no hosted runtime, filtered picker; slock #20326). */
+    canCreateAgentsByRole: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val picker by remember(computersStore, owner) {
@@ -99,12 +101,16 @@ internal fun RaftComputerCreateAgentDialog(
             }
         }
     }
+    val visibleMachines =
+        remember(picker.machines, canCreateAgentsByRole) {
+            createAgentPickerMachines(picker.machines, canCreateAgentsByRole)
+        }
     SharedCreateAgentDialog(
-        offersHosting = true,
+        offersHosting = canCreateAgentsByRole,
         submitting = submitting,
         errorMessage = error,
         initialComputer = machineId,
-        machines = picker.machines,
+        machines = visibleMachines,
         machinesLoading = picker.initialLoadInFlight,
         machinesErrorMessage = if (picker.initialLoadError != null) failedLabel else null,
         onMachinesRetry = { computersStore.dispatch(SharedComputersIntent.RefreshComputerPicker(owner.serverId, DataRequestPriority.Visible)) },
@@ -117,7 +123,7 @@ internal fun RaftComputerCreateAgentDialog(
         seatLimit = agentLimit.seatState,
         onUpgrade = onUpgrade,
         onUpgradeWithAgentName = onUpgradeWithAgentName,
-        onAddComputer = onAddComputer,
+        onAddComputer = onAddComputer.takeIf { picker.canAddComputer ?: canCreateAgentsByRole },
         onDismiss = { if (!submitting) onDismiss() },
         onSubmit = { submit(it) },
     )

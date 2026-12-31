@@ -38,7 +38,8 @@ import kotlin.time.TimeSource
     val status: SharedComputersLoadStatus = SharedComputersLoadStatus.Idle,
     val hasSnapshot: Boolean = false,
     val refreshing: Boolean = false,
-    val error: ScreenError? = null
+    val error: ScreenError? = null,
+    val canAddComputer: Boolean? = null
 ) {
     val errorCode: String?
         get() = error?.code
@@ -175,7 +176,8 @@ interface SharedSettingsComputersSource {
         status = slice.status,
         hasSnapshot = slice.hasSnapshot,
         refreshing = slice.refreshing,
-        error = slice.error
+        error = slice.error,
+        canAddComputer = slice.serverCanAddComputer ?: slice.canAddComputer
     )
 }
 
@@ -1522,6 +1524,8 @@ private fun List<ComputerSummary>.toCreateAgentMachineOptions(userId: String?): 
             controlledByCurrentUser = machine.controlledByCurrentUser,
             cloudState = machine.cloudState,
             canPlaceAgents = machine.canPlaceAgents,
+            canCreateAgents = machine.canCreateAgents,
+            isMemberOwnComputer = machine.isMemberOwnComputer,
             creatorName =
                 machine.creator?.displayName?.takeIf { it.isNotBlank() }
                     ?: machine.creator?.name?.takeIf { it.isNotBlank() },

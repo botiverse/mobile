@@ -474,6 +474,21 @@ internal fun SharedMembersScreen(
             val computersSlice by computersStore
                 .computerPickerSliceFlow(serverId)
                 .collectAsState(SharedComputersPickerSlice())
+            LaunchedEffect(computersStore, serverId, membersPayload.canCreateAgents) {
+                if (serverId.isNotBlank() && !membersPayload.canCreateAgents) {
+                    computersStore.dispatch(
+                        SharedComputersIntent.EnsureComputerPicker(
+                            serverId = serverId,
+                            priority = DataRequestPriority.Background,
+                        )
+                    )
+                }
+            }
+            val effectiveCanCreateAgents =
+                build.raft.app.canCreateAgentsOnServer(
+                    canCreateAgentsByRole = membersPayload.canCreateAgents,
+                    machines = computersSlice.machines,
+                )
             // MEMBERS_COMPUTERS_ERROR_RETRY_WIRING_START
             val loadMachines: () -> Unit = {
                 onForegroundActivity("load_machines")
@@ -742,7 +757,8 @@ internal fun SharedMembersScreen(
                         agentStatusResolver = agentStatusResolver,
                         onOpenMemberDetail = openMemberDetail,
                         rowActions = membersRowActions,
-                        canCreateAgents = membersPayload.canCreateAgents,
+                        canCreateAgents = effectiveCanCreateAgents,
+                        canCreateAgentsOnComputersOnly = !membersPayload.canCreateAgents,
                         createAgent = MembersCreateAgentInputs(
                             createAgentSubmit = createAgentSubmit,
                             createExternalAgent = createExternalAgentHost,
@@ -755,7 +771,12 @@ internal fun SharedMembersScreen(
                             createAgentFormStore = createAgentFormStore,
                             createAgentServerId = serverId,
                             createAgentTakenAgentNames = liveMembers.takenAgentNames(),
-                            createAgentAddComputer = { pager.openSettingsComputersPage(storeScope, openAddComputer = true) }
+                            createAgentAddComputer =
+                                if (computersSlice.canAddComputer ?: membersPayload.canCreateAgents) {
+                                    { pager.openSettingsComputersPage(storeScope, openAddComputer = true) }
+                                } else {
+                                    null
+                                }
                         ),
                         inviteHuman = MembersInviteHumanInputs(inviteHumanDialog = inviteHumanDialog),
                         bottomContentPadding = bottomContentPadding,

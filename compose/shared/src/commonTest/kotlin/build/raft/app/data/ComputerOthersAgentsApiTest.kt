@@ -286,4 +286,27 @@ class ComputerOthersAgentsApiTest {
         assertEquals("u-me", agents[1].assistantOwnerUserId)
         assertEquals("u-other", agents[2].creatorUserId)
     }
+
+    @Test
+    fun unbindOthersAgentsPostsDeduplicatedAgentIdsToUnbindEndpoint() = runBlocking {
+        val network =
+            FakeNetworkClient { call ->
+                if (call.path == "servers/srv-1/machines/m-1/unbind-agents") {
+                    HomeNetworkResponse(code = 200, bodyText = """{"unbound":["a-1","a-2"]}""")
+                } else {
+                    HomeNetworkResponse(code = 403, bodyText = null, errorBodyText = """{"code":"forbidden","error":"Only the attacher may unbind."}""")
+                }
+            }
+        val repo = NetworkComputerOthersAgentsRepository(network)
+        val ok = repo.unbindOthersAgents(ServerId("srv-1"), "m-1", listOf("a-1", " a-2 ", "a-1", ""))
+        assertIs<DataResult.Content<Unit>>(ok)
+        assertEquals(1, network.calls.size)
+        assertEquals("POST", network.calls[0].method)
+        assertEquals("servers/srv-1/machines/m-1/unbind-agents", network.calls[0].path)
+        assertEquals("""{"agentIds":["a-1","a-2"]}""", network.calls[0].body)
+
+        val err = repo.unbindOthersAgents(ServerId("srv-1"), "m-2", listOf("a-1"))
+        val errorResult = assertIs<DataResult.Error>(err)
+        assertEquals("forbidden", errorResult.error.serverCode)
+    }
 }

@@ -122,10 +122,12 @@ private fun addComputerSheetHead(state: AddComputerDialogState): AddComputerShee
     }
     return AddComputerSheetHead(
         title =
-            when (state.step) {
-                AddComputerStep.Type -> stringResource(Res.string.settings_computers_add_computer)
-                AddComputerStep.Waiting -> stringResource(Res.string.settings_computers_dialog_title_connect)
-                AddComputerStep.Connected -> stringResource(Res.string.settings_computers_dialog_title_connected)
+            when {
+                state.addsOwnComputer && (state.step == AddComputerStep.Type || state.step == AddComputerStep.Waiting) ->
+                    stringResource(Res.string.settings_computers_add_computer_own_only)
+                state.step == AddComputerStep.Type -> stringResource(Res.string.settings_computers_add_computer)
+                state.step == AddComputerStep.Waiting -> stringResource(Res.string.settings_computers_dialog_title_connect)
+                else -> stringResource(Res.string.settings_computers_dialog_title_connected)
             },
         commitLabel =
             when {

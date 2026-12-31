@@ -8524,4 +8524,16 @@
     <string name="task_after_notice_deleted_can_start">#%1$s «%2$s» удалена, поэтому #%3$s «%4$s» больше не начинается после неё. #%3$s можно начинать.</string>
     <string name="task_after_notice_added">%1$s: #%2$s начинается после #%3$s «%4$s».</string>
     <string name="task_after_notice_removed">%1$s убрал(а) зависимость: #%2$s больше не начинается после #%3$s «%4$s».</string>
+    <string name="settings_computers_add_computer_own_only">Добавить компьютер, доступный только вам</string>
+    <string name="settings_computers_rack_group_whose">Чей компьютер</string>
+    <string name="settings_computers_rack_group_mine">Мои</string>
+    <string name="settings_computers_rack_group_shared">Общие</string>
+    <string name="settings_computers_rack_group_members">Компьютеры участников</string>
+    <string name="settings_computers_force_unbind_action">Принудительно отвязать</string>
+    <string name="settings_computers_placement_only_you">Только вы</string>
+    <string name="settings_computers_placement_unnamed_others_one">ещё %1$d человек</string>
+    <string name="settings_computers_placement_unnamed_others_other">ещё %1$d человека</string>
+    <string name="settings_computers_placement_unnamed_people_one">%1$d человек</string>
+    <string name="settings_computers_placement_unnamed_people_other">%1$d человека</string>
+    <string name="agent_create_on_no_list_nobody">Вас нет в списке ни одного компьютера этого сервера.</string>
 </resources>

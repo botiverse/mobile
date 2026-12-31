@@ -50,7 +50,8 @@ internal fun raftComputerPrivateNetworkGrantTag(appId: String): String =
 internal fun shouldShowComputerPrivateNetworkSection(
     isComputer: Boolean,
     grants: ComputerPrivateNetworkGrants,
-): Boolean = isComputer && grants.grants.isNotEmpty()
+    isMemberOwnComputer: Boolean = false,
+): Boolean = isComputer && !isMemberOwnComputer && grants.grants.isNotEmpty()
 
 /**
  * Web `usePrivateNetworkGrants`: reads `GET /api/integrations/private-network-grants?machineId=<id>`

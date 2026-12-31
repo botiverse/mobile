@@ -10,18 +10,18 @@ import kotlin.test.assertNull
  */
 class ComputersRackPreferencesTest {
     @Test
-    fun groupDefaultsToNoGroupingKeepsTheChoiceAndReadsAnUnknownValueAsTheDefault() {
+    fun groupDefaultsToWhoseKeepsTheChoiceAndReadsAnUnknownValueAsTheDefault() {
         val backing = InMemoryRaftKeyValueStore()
         val repository = KeyValueComputersRackPreferenceRepository(backing)
-        assertEquals(ComputersRackGroupBy.None, repository.readGroupBy())
+        assertEquals(ComputersRackGroupBy.Whose, repository.readGroupBy())
         ComputersRackGroupBy.entries.forEach { groupBy ->
             repository.writeGroupBy(groupBy)
             assertEquals(groupBy, KeyValueComputersRackPreferenceRepository(backing).readGroupBy())
             assertEquals(groupBy.storageKey, backing.getString(KeyValueComputersRackPreferenceRepository.KEY_GROUP))
         }
-        assertEquals(listOf("none", "prefix", "provider"), ComputersRackGroupBy.entries.map { it.storageKey }, "the web's values")
+        assertEquals(listOf("whose", "none", "prefix", "provider"), ComputersRackGroupBy.entries.map { it.storageKey }, "the web's values")
         val unknown = InMemoryRaftKeyValueStore(mapOf(KeyValueComputersRackPreferenceRepository.KEY_GROUP to "owner"))
-        assertEquals(ComputersRackGroupBy.None, KeyValueComputersRackPreferenceRepository(unknown).readGroupBy())
+        assertEquals(ComputersRackGroupBy.Whose, KeyValueComputersRackPreferenceRepository(unknown).readGroupBy())
     }
 
     @Test

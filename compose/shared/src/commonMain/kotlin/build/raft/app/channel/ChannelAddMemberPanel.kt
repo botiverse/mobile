@@ -126,6 +126,8 @@ internal fun ThreadAddMemberPanel(
     initialSelectedKeys: Set<String> = emptySet(),
     onSubmitBatch: (List<RaftThreadMemberItem>) -> Unit,
     canCreateAgents: Boolean = false,
+    /** False for a non-admin member creating on Computers only: row opens Create Agent directly without External chooser (slock #20326). */
+    allowExternalAgent: Boolean = true,
     onCreateAgent: (String, MembersCreateAgentMode) -> Unit = { _, _ -> },
     /** Web `addExternalMemberRow`: Invite people outside {server}, under Create agent (host owners/admins). */
     externalInviteEntry: (@Composable () -> Unit)? = null,
@@ -312,6 +314,7 @@ internal fun ThreadAddMemberPanel(
                                     createName = createName,
                                     channelName = channelName,
                                     enabled = !adding,
+                                    allowExternalAgent = allowExternalAgent,
                                     onBeforeOpenChooser = ::dismissKeyboard,
                                     onCreateAgent = onCreateAgent,
                                 )
@@ -542,12 +545,13 @@ internal fun ThreadAddMemberCreateAgentRows(
     createName: String,
     channelName: String,
     enabled: Boolean,
+    allowExternalAgent: Boolean = true,
     onBeforeOpenChooser: () -> Unit = {},
     onCreateAgent: (name: String, mode: MembersCreateAgentMode) -> Unit,
 ) {
     val spec = threadAddMemberCreateRowSpec(canCreateAgents = canCreateAgents, createName = createName, adding = !enabled)
     val preview = LocalThreadAddMemberCreateMenuPreview.current
-    var chooserOpen by remember(preview) { mutableStateOf(preview) }
+    var chooserOpen by remember(preview) { mutableStateOf(preview && allowExternalAgent) }
     val select: (MembersCreateAgentMode) -> Unit = { mode ->
         chooserOpen = false
         onCreateAgent(spec.nameFor(mode), mode)
@@ -559,10 +563,14 @@ internal fun ThreadAddMemberCreateAgentRows(
             channelName = channelName,
             onClick = {
                 onBeforeOpenChooser()
-                chooserOpen = true
+                if (allowExternalAgent) {
+                    chooserOpen = true
+                } else {
+                    onCreateAgent(spec.nameFor(MembersCreateAgentMode.Managed), MembersCreateAgentMode.Managed)
+                }
             },
         )
-        if (chooserOpen && spec.enabled) {
+        if (allowExternalAgent && chooserOpen && spec.enabled) {
             ThreadAddMemberCreateAgentChooserDialog(
                 onSelect = select,
                 onDismiss = { chooserOpen = false },

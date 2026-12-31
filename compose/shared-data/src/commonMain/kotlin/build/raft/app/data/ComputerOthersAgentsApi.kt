@@ -296,7 +296,7 @@ private fun parseOthersAgent(obj: JsonObject): ComputerOthersAgent? {
         }
     }.toString()
 
-/** Body for `POST servers/:id/machines/:machineId/notify-agent-owners`. */
+/** Body for `POST servers/:id/machines/:machineId/notify-agent-owners` and `unbind-agents`. */
 @RaftCoreInternalApi fun buildNotifyAgentOwnersBody(agentIds: List<String>): String =
     buildJsonObject {
         put(
@@ -306,6 +306,10 @@ private fun parseOthersAgent(obj: JsonObject): ComputerOthersAgent? {
             },
         )
     }.toString()
+
+/** Body for `POST servers/:id/machines/:machineId/unbind-agents` (slock #20326). */
+@RaftCoreInternalApi fun buildUnbindOthersAgentsBody(agentIds: List<String>): String =
+    buildNotifyAgentOwnersBody(agentIds)
 
 /** Returns true when a 2xx `revoke-computer-key` response reports `"deleted": true`. */
 @RaftCoreInternalApi fun parseRevokeAndDeleteDeletedFlag(bodyText: String?): Boolean {
@@ -374,6 +378,17 @@ interface ComputerOthersAgentsRepository {
         machineId: String,
         agentIds: List<String>,
     ): DataResult<ComputerNotifyAgentOwnersResult>
+
+    /**
+     * `POST servers/:id/machines/:machineId/unbind-agents` (slock #20326, `othersAgentsApi.ts`):
+     * takes other people's agents off a member's own Computer while the Computer keeps running.
+     */
+    suspend fun unbindOthersAgents(
+        serverId: ServerId,
+        machineId: String,
+        agentIds: List<String>,
+    ): DataResult<Unit> =
+        DataResult.Error(ScreenError(code = "computer_unbind_unavailable", retryable = false, traceId = null))
 }
 
 class NetworkComputerOthersAgentsRepository(
@@ -513,5 +528,41 @@ class NetworkComputerOthersAgentsRepository(
             allSkipped += parsed.skipped
         }
         return DataResult.Content(ComputerNotifyAgentOwnersResult(notified = allNotified, skipped = allSkipped))
+    }
+
+    override suspend fun unbindOthersAgents(
+        serverId: ServerId,
+        machineId: String,
+        agentIds: List<String>,
+    ): DataResult<Unit> {
+        val cleanMachineId = machineId.trim()
+        if (serverId.value.isBlank() || cleanMachineId.isBlank()) {
+            return DataResult.Error(ScreenError(code = "computer_unbind_unavailable", retryable = false, traceId = null))
+        }
+        val ids = agentIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return DataResult.Content(Unit)
+        val response =
+            runCatchingPreservingCancellation {
+                networkClient.request(
+                    priority = DataRequestPriority.Foreground,
+                    path = "servers/${serverId.value}/machines/$cleanMachineId/unbind-agents",
+                    method = "POST",
+                    serverIdOverride = serverId,
+                    bodyText = buildUnbindOthersAgentsBody(ids),
+                )
+            }.getOrElse {
+                return DataResult.Error(ScreenError(code = "computer_unbind_network", retryable = true, traceId = null))
+            }
+        if (response.isSuccessful) return DataResult.Content(Unit)
+        val envelope = response.parseHttpErrorEnvelope()
+        return DataResult.Error(
+            ScreenError(
+                code = envelope?.serverCode ?: "computer_unbind_http_${response.code}",
+                retryable = response.code >= 500 || response.code == 429,
+                serverMessage = envelope?.serverMessage,
+                serverCode = envelope?.serverCode,
+                traceId = response.traceId,
+            )
+        )
     }
 }
