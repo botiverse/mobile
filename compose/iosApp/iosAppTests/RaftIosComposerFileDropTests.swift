@@ -5,6 +5,11 @@ import XCTest
 import shared
 
 final class RaftIosComposerFileDropTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        RaftIosComposerFileDrop.installHostHooks()
+    }
+
     private final class RecordingSink: NSObject, RaftIosComposerFileDropTestSink {
         var highlights: [Bool] = []
         var droppedFiles: [[String]] = []
@@ -235,18 +240,20 @@ final class RaftIosComposerFileDropTests: XCTestCase {
             RaftIosComposerFileDropHost.shared.unregisterZone(zoneId: rightZone)
         }
 
-        XCTAssertTrue(RaftIosComposerFileDropHost.shared.hasActiveZones(viewController: vc))
-        XCTAssertFalse(RaftIosComposerFileDropHost.shared.hasActiveZones(viewController: otherVC))
+        let vcToken = try XCTUnwrap(RaftIosComposerFileDrop.existingToken(for: vc))
+        XCTAssertNil(RaftIosComposerFileDrop.existingToken(for: otherVC))
+        XCTAssertTrue(RaftIosComposerFileDropHost.shared.hasActiveZones(vcToken: vcToken))
+        XCTAssertFalse(RaftIosComposerFileDropHost.shared.hasActiveZones(vcToken: "ios-drop-vc-unregistered"))
 
-        XCTAssertEqual(RaftIosComposerFileDropHost.shared.hitTestZoneId(viewController: vc, x: 100, y: 550), leftZone)
-        XCTAssertEqual(RaftIosComposerFileDropHost.shared.hitTestZoneId(viewController: vc, x: 600, y: 550), rightZone)
-        XCTAssertNil(RaftIosComposerFileDropHost.shared.hitTestZoneId(viewController: vc, x: 100, y: 200))
+        XCTAssertEqual(RaftIosComposerFileDropHost.shared.hitTestZoneId(vcToken: vcToken, x: 100, y: 550), leftZone)
+        XCTAssertEqual(RaftIosComposerFileDropHost.shared.hitTestZoneId(vcToken: vcToken, x: 600, y: 550), rightZone)
+        XCTAssertNil(RaftIosComposerFileDropHost.shared.hitTestZoneId(vcToken: vcToken, x: 100, y: 200))
 
-        RaftIosComposerFileDropHost.shared.setHighlightedZone(viewController: vc, zoneId: leftZone)
+        RaftIosComposerFileDropHost.shared.setHighlightedZone(vcToken: vcToken, zoneId: leftZone)
         XCTAssertEqual(leftSink.highlights, [true])
         XCTAssertEqual(rightSink.highlights, [])
 
-        RaftIosComposerFileDropHost.shared.setHighlightedZone(viewController: vc, zoneId: rightZone)
+        RaftIosComposerFileDropHost.shared.setHighlightedZone(vcToken: vcToken, zoneId: rightZone)
         XCTAssertEqual(leftSink.highlights, [true, false])
         XCTAssertEqual(rightSink.highlights, [true])
 
@@ -257,7 +264,7 @@ final class RaftIosComposerFileDropTests: XCTestCase {
         try Data("pdf".utf8).write(to: stagedFile)
 
         let delivered = RaftIosComposerFileDropHost.shared.deliverDrop(
-            viewController: vc,
+            vcToken: vcToken,
             zoneId: rightZone,
             filePaths: [stagedFile.path],
             folderCount: 1,
@@ -309,27 +316,44 @@ final class RaftIosComposerFileDropTests: XCTestCase {
     }
 
     @MainActor
-    func testHostDoesNotRetainRegisteredViewController() {
-        weak var weakVC: UIViewController?
-        autoreleasepool {
-            let ephemeralVC = UIViewController()
-            weakVC = ephemeralVC
-            _ = RaftIosComposerFileDropHost.shared.registerTestZone(
-                viewController: ephemeralVC,
-                left: 0,
-                top: 0,
-                right: 300,
-                bottom: 100,
-                sink: RecordingSink()
-            )
-            XCTAssertTrue(RaftIosComposerFileDropHost.shared.hasActiveZones(viewController: ephemeralVC))
-        }
-        for _ in 0..<10 where weakVC != nil {
+    func testHostDoesNotRetainRegisteredViewController() throws {
+        // Verify both an unloaded VC and a loaded VC (with UIDropInteraction attached) deallocate
+        // cleanly and their zones are automatically removed by the dealloc sentinel.
+        for loadView in [false, true] {
+            weak var weakVC: UIViewController?
+            var token: String?
             autoreleasepool {
-                RaftIosComposerFileDropHost.shared.collectAndPruneForTest()
+                let ephemeralVC = UIViewController()
+                if loadView {
+                    _ = ephemeralVC.view
+                }
+                weakVC = ephemeralVC
+                _ = RaftIosComposerFileDropHost.shared.registerTestZone(
+                    viewController: ephemeralVC,
+                    left: 0,
+                    top: 0,
+                    right: 300,
+                    bottom: 100,
+                    sink: RecordingSink()
+                )
+                token = RaftIosComposerFileDrop.existingToken(for: ephemeralVC)
+                if let token {
+                    XCTAssertTrue(RaftIosComposerFileDropHost.shared.hasActiveZones(vcToken: token))
+                }
             }
+            let registeredToken = try XCTUnwrap(token)
+            for _ in 0..<20 where weakVC != nil {
+                autoreleasepool {
+                    RaftIosComposerFileDropHost.shared.collectGarbageForTest()
+                }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            XCTAssertNil(weakVC, "RaftIosComposerFileDropHost must not retain UIViewController (loadView=\(loadView))")
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertFalse(
+                RaftIosComposerFileDropHost.shared.hasActiveZones(vcToken: registeredToken),
+                "Deallocated UIViewController zones must be cleaned up (loadView=\(loadView))"
+            )
         }
-        XCTAssertNil(weakVC, "RaftIosComposerFileDropHost must hold UIViewController weakly")
     }
 }

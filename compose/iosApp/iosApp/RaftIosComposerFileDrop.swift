@@ -190,11 +190,81 @@ enum RaftIosComposerFileDropClassifier {
     }
 }
 
+/// Associated with a `UIViewController` so `RaftIosComposerFileDropHost` only ever stores plain
+/// string tokens (zero `UIViewController` references in Kotlin/Native) and automatically removes
+/// any remaining zones when the controller deallocates.
+private final class DropViewControllerToken: NSObject {
+    let token: String
+
+    init(_ token: String) {
+        self.token = token
+        super.init()
+    }
+
+    deinit {
+        let token = self.token
+        if Thread.isMainThread {
+            RaftIosComposerFileDropHost.shared.unregisterViewController(vcToken: token)
+        } else {
+            DispatchQueue.main.async {
+                RaftIosComposerFileDropHost.shared.unregisterViewController(vcToken: token)
+            }
+        }
+    }
+}
+
 /// Manages UIKit `UIDropInteraction` attachment, async staging of dropped `NSItemProvider`s into
 /// `Caches/Slock/PickedAttachments/DropStaging/<uuid>/`, and delivery to `RaftIosComposerFileDropHost`.
 enum RaftIosComposerFileDrop {
     static let stagingParentRelativePath = "Slock/PickedAttachments/DropStaging"
     nonisolated(unsafe) static var log: (@Sendable (String, String) -> Void)?
+
+    /// Installs the Swift-side hooks on `RaftIosComposerFileDropHost` (idempotent).
+    static func installHostHooks() {
+        RaftIosComposerFileDropHost.shared.resolveViewControllerToken = { viewController in
+            MainActor.assumeIsolated {
+                RaftIosComposerFileDrop.ensureToken(for: viewController)
+            }
+        }
+        RaftIosComposerFileDropHost.shared.onViewControllerZoneRegistered = { viewController in
+            MainActor.assumeIsolated {
+                RaftIosComposerFileDrop.attach(to: viewController)
+            }
+        }
+    }
+
+    /// Returns the opaque string token associated with [viewController], or `nil` if none exists yet.
+    @MainActor
+    static func existingToken(for viewController: UIViewController) -> String? {
+        (objc_getAssociatedObject(viewController, &associatedTokenKey) as? DropViewControllerToken)?.token
+    }
+
+    /// Returns the opaque string token associated with [viewController], associating a new
+    /// `DropViewControllerToken` dealloc sentinel if none exists yet.
+    @MainActor
+    static func ensureToken(for viewController: UIViewController) -> String {
+        if let existing = existingToken(for: viewController) {
+            return existing
+        }
+        nextTokenId += 1
+        let token = "ios-drop-vc-\(nextTokenId)"
+        let sentinel = DropViewControllerToken(token)
+        objc_setAssociatedObject(
+            viewController,
+            &associatedTokenKey,
+            sentinel,
+            .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+        )
+        return token
+    }
+
+    /// Clears any active composer drop highlight for [viewController] (main thread).
+    static func clearHighlight(for viewController: UIViewController) {
+        MainActor.assumeIsolated {
+            guard let vcToken = existingToken(for: viewController) else { return }
+            RaftIosComposerFileDropHost.shared.clearHighlight(vcToken: vcToken)
+        }
+    }
 
     /// Staging root directory under `Caches/Slock/PickedAttachments/DropStaging`.
     static func stagingRootDirectory(fileManager: FileManager = .default) -> URL? {
@@ -286,6 +356,8 @@ enum RaftIosComposerFileDrop {
     }
 
     private nonisolated(unsafe) static var associatedDelegateKey: UInt8 = 0
+    private nonisolated(unsafe) static var associatedTokenKey: UInt8 = 0
+    private nonisolated(unsafe) static var nextTokenId: Int64 = 0
 }
 
 private final class UncheckedProviderBox: @unchecked Sendable {
@@ -395,7 +467,8 @@ final class RaftIosComposerFileDropInteraction: NSObject, UIDropInteractionDeleg
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         guard let vc = viewController,
-              RaftIosComposerFileDropHost.shared.hasActiveZones(viewController: vc)
+              let vcToken = RaftIosComposerFileDrop.existingToken(for: vc),
+              RaftIosComposerFileDropHost.shared.hasActiveZones(vcToken: vcToken)
         else {
             return false
         }
@@ -409,17 +482,20 @@ final class RaftIosComposerFileDropInteraction: NSObject, UIDropInteractionDeleg
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
-        guard let vc = viewController, let view = vc.viewIfLoaded else {
+        guard let vc = viewController,
+              let view = vc.viewIfLoaded,
+              let vcToken = RaftIosComposerFileDrop.existingToken(for: vc)
+        else {
             return UIDropProposal(operation: .cancel)
         }
         let point = session.location(in: view)
         let zoneId = RaftIosComposerFileDropHost.shared.hitTestZoneId(
-            viewController: vc,
+            vcToken: vcToken,
             x: Double(point.x),
             y: Double(point.y)
         )
         lastHighlightedZoneId = zoneId
-        RaftIosComposerFileDropHost.shared.setHighlightedZone(viewController: vc, zoneId: zoneId)
+        RaftIosComposerFileDropHost.shared.setHighlightedZone(vcToken: vcToken, zoneId: zoneId)
         return UIDropProposal(operation: zoneId != nil ? .copy : .cancel)
     }
 
@@ -432,13 +508,16 @@ final class RaftIosComposerFileDropInteraction: NSObject, UIDropInteractionDeleg
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
-        guard let vc = viewController, let view = vc.viewIfLoaded else {
+        guard let vc = viewController,
+              let view = vc.viewIfLoaded,
+              let vcToken = RaftIosComposerFileDrop.existingToken(for: vc)
+        else {
             clearHighlight()
             return
         }
         let point = session.location(in: view)
         let targetZoneId = RaftIosComposerFileDropHost.shared.hitTestZoneId(
-            viewController: vc,
+            vcToken: vcToken,
             x: Double(point.x),
             y: Double(point.y)
         ) ?? lastHighlightedZoneId
@@ -554,7 +633,9 @@ final class RaftIosComposerFileDropInteraction: NSObject, UIDropInteractionDeleg
         group.notify(queue: .main) { [weak self] in
             MainActor.assumeIsolated {
                 let result = collector.snapshot()
-                guard let vc = self?.viewController else {
+                guard let vc = self?.viewController,
+                      let vcToken = RaftIosComposerFileDrop.existingToken(for: vc)
+                else {
                     try? FileManager.default.removeItem(at: stagingDir)
                     return
                 }
@@ -563,7 +644,7 @@ final class RaftIosComposerFileDropInteraction: NSObject, UIDropInteractionDeleg
                     "deliver_drop files=\(result.filePaths.count) folders=\(result.folderCount)"
                 )
                 _ = RaftIosComposerFileDropHost.shared.deliverDrop(
-                    viewController: vc,
+                    vcToken: vcToken,
                     zoneId: zoneId,
                     filePaths: result.filePaths,
                     folderCount: Int32(result.folderCount),
@@ -576,7 +657,7 @@ final class RaftIosComposerFileDropInteraction: NSObject, UIDropInteractionDeleg
     private func clearHighlight() {
         lastHighlightedZoneId = nil
         if let vc = viewController {
-            RaftIosComposerFileDropHost.shared.clearHighlight(viewController: vc)
+            RaftIosComposerFileDrop.clearHighlight(for: vc)
         }
     }
 }
