@@ -241,7 +241,7 @@
     <string name="settings_step_up_passkey_failed">Не удалось завершить проверку ключа доступа. Проверьте подключение к сети и попробуйте ещё раз или выберите другой способ.</string>
     <string name="settings_step_up_failed">Не удалось подтвердить. Попробуйте ещё раз.</string>
     <string name="settings_step_up_lost_device_description">Чтобы выйти на потерянном устройстве и отключить то, что с него одобрено, нужно заново пройти второй шаг. Подтверждение действует 10 минут.</string>
-    <string name="settings_step_up_lost_authenticator">Потеряли устройство с аутентификатором?</string>
+    <string name="settings_step_up_lost_authenticator">Не получается использовать приложение-аутентификатор или ключ доступа?</string>
     <string name="settings_step_up_recovery_title">Не получается подтвердить вход?</string>
     <string name="settings_step_up_recovery_backup_codes_first">Вместо приложения-аутентификатора или ключа доступа можно ввести резервный код.</string>
     <string name="settings_step_up_recovery_email_description">Мы можем отправить вам письмо со ссылкой для сброса двухэтапной аутентификации. Для вашей безопасности сброс занимает 72 часа. Отменить его можно в любом браузере, где вы ещё не вышли из аккаунта.</string>
@@ -435,13 +435,13 @@
     <string name="settings_account_two_step_signs_out_notice">После включения вы выйдете из аккаунта в других браузерах. Компьютеры и raft CLI останутся подключёнными.</string>
     <string name="settings_account_two_step_unavailable">Двухэтапная аутентификация сейчас недоступна. Попробуйте позже.</string>
     <string name="settings_account_two_step_enabled_notice">Двухэтапная аутентификация включена.</string>
-    <string name="settings_account_two_step_codes_description">Сохраните эти резервные коды в надёжном месте. Если приложение-аутентификатор недоступно, каждым кодом можно войти один раз. Больше они показаны не будут.</string>
+    <string name="settings_account_two_step_codes_description">Сохраните эти резервные коды в надёжном месте. Если приложение-аутентификатор или ключ доступа недоступны, каждым кодом можно войти один раз. Больше они показаны не будут.</string>
     <string name="settings_account_two_step_new_codes_title">Новые резервные коды</string>
     <string name="settings_account_two_step_regenerate_title">Создать новые резервные коды?</string>
     <string name="settings_account_two_step_regenerate_description">Старые резервные коды сразу перестанут работать, и вы выйдете из аккаунта в других браузерах. Компьютеры и raft CLI останутся подключёнными. Вы получите 10 новых — сохраните их.</string>
     <string name="settings_account_two_step_turn_off_title">Отключить двухэтапную аутентификацию?</string>
     <string name="settings_account_two_step_turn_off_description">При входе будет запрашиваться только пароль или подключённый аккаунт. Приложение-аутентификатор и резервные коды перестанут работать. Вы выйдете из аккаунта в других браузерах. Компьютеры и raft CLI останутся подключёнными.</string>
-    <string name="settings_account_two_step_turn_off_description_passkeys">При входе будет запрашиваться только пароль или подключённый аккаунт. Приложение-аутентификатор и резервные коды перестанут работать, а ключи доступа сохранятся. Вы выйдете из аккаунта в других браузерах. Компьютеры и raft CLI останутся подключёнными.</string>
+    <string name="settings_account_two_step_turn_off_description_passkeys">При входе будет запрашиваться только пароль или подключённый аккаунт. Резервные коды и приложение-аутентификатор, если оно настроено, перестанут работать, а ключи доступа сохранятся. Вы выйдете из аккаунта в других браузерах. Компьютеры и raft CLI останутся подключёнными.</string>
     <string name="settings_account_two_step_disabled_toast">Двухэтапная аутентификация отключена</string>
     <string name="settings_account_two_step_choose">Выбрать</string>
     <string name="settings_account_two_step_choose_passkey_title">Ключ доступа</string>

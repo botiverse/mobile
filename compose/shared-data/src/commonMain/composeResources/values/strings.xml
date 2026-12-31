@@ -241,7 +241,7 @@
     <string name="settings_step_up_passkey_failed">Passkey verification couldn't complete. Check your network connection and try again, or use another way.</string>
     <string name="settings_step_up_failed">Couldn't verify. Try again.</string>
     <string name="settings_step_up_lost_device_description">Signing out a lost device and disconnecting what it approved needs a fresh second step. It lasts 10 minutes.</string>
-    <string name="settings_step_up_lost_authenticator">Lost the device with your authenticator?</string>
+    <string name="settings_step_up_lost_authenticator">Can't use your authenticator app or passkey?</string>
     <string name="settings_step_up_recovery_title">Can't verify?</string>
     <string name="settings_step_up_recovery_backup_codes_first">A backup code works in place of your authenticator app or passkey.</string>
     <string name="settings_step_up_recovery_email_description">We can email you a link that resets two-step verification. For your safety, the reset takes 72 hours, and you can cancel it from any browser where you're still signed in.</string>
@@ -435,13 +435,13 @@
     <string name="settings_account_two_step_signs_out_notice">Turning it on signs you out of your other browsers. Computers and the raft CLI stay connected.</string>
     <string name="settings_account_two_step_unavailable">Two-step verification isn't available right now. Try again later.</string>
     <string name="settings_account_two_step_enabled_notice">Two-step verification is on.</string>
-    <string name="settings_account_two_step_codes_description">Save these backup codes somewhere safe. If you can't use your authenticator app, each code lets you sign in once. You won't see them again.</string>
+    <string name="settings_account_two_step_codes_description">Save these backup codes somewhere safe. If you can't use your authenticator app or passkey, each code lets you sign in once. You won't see them again.</string>
     <string name="settings_account_two_step_new_codes_title">New backup codes</string>
     <string name="settings_account_two_step_regenerate_title">Regenerate backup codes?</string>
     <string name="settings_account_two_step_regenerate_description">Your old backup codes stop working right away, and your other browsers are signed out. Computers and the raft CLI stay connected. You'll get 10 new ones to save.</string>
     <string name="settings_account_two_step_turn_off_title">Turn off two-step verification?</string>
     <string name="settings_account_two_step_turn_off_description">Signing in will only ask for your password or connected account. Your authenticator app and backup codes stop working. Your other browsers are signed out. Computers and the raft CLI stay connected.</string>
-    <string name="settings_account_two_step_turn_off_description_passkeys">Signing in will only ask for your password or connected account. Your authenticator app and backup codes stop working; your passkeys stay. Your other browsers are signed out. Computers and the raft CLI stay connected.</string>
+    <string name="settings_account_two_step_turn_off_description_passkeys">Signing in will only ask for your password or connected account. Your backup codes and any authenticator app stop working; your passkeys stay. Your other browsers are signed out. Computers and the raft CLI stay connected.</string>
     <string name="settings_account_two_step_disabled_toast">Two-step verification turned off</string>
     <string name="settings_account_two_step_choose">Choose</string>
     <string name="settings_account_two_step_choose_passkey_title">Passkey</string>

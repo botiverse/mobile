@@ -241,7 +241,7 @@
     <string name="settings_step_up_passkey_failed">通行密鑰驗證未能完成。請檢查網路後重試，或改用其他方式。</string>
     <string name="settings_step_up_failed">驗證失敗，請再試一次。</string>
     <string name="settings_step_up_lost_device_description">讓遺失的裝置登出並中斷它核准的內容，需要重新進行第二步驟驗證，驗證後 10 分鐘內有效。</string>
-    <string name="settings_step_up_lost_authenticator">遺失了裝有驗證器的裝置？</string>
+    <string name="settings_step_up_lost_authenticator">無法使用驗證器 App 或通行密鑰？</string>
     <string name="settings_step_up_recovery_title">無法驗證？</string>
     <string name="settings_step_up_recovery_backup_codes_first">備用碼可以取代驗證器 App 或通行密鑰。</string>
     <string name="settings_step_up_recovery_email_description">我們可以寄給你一封電子郵件，內含重設兩步驟驗證的連結。為了你的安全，重設需要等待 72 小時；在此期間，你可以在任何仍保持登入的瀏覽器中取消。</string>
@@ -435,13 +435,13 @@
     <string name="settings_account_two_step_signs_out_notice">開啟後，你在其他瀏覽器上的登入都會被登出。電腦和 raft CLI 會保持連線。</string>
     <string name="settings_account_two_step_unavailable">目前無法使用兩步驟驗證。請稍後再試。</string>
     <string name="settings_account_two_step_enabled_notice">已開啟兩步驟驗證。</string>
-    <string name="settings_account_two_step_codes_description">請將這些備用碼存放在安全的地方。無法使用驗證器 App 時，每組備用碼可讓你登入一次。這些備用碼只會顯示這一次。</string>
+    <string name="settings_account_two_step_codes_description">請將這些備用碼存放在安全的地方。無法使用驗證器 App 或通行密鑰時，每組備用碼可讓你登入一次。這些備用碼只會顯示這一次。</string>
     <string name="settings_account_two_step_new_codes_title">新的備用碼</string>
     <string name="settings_account_two_step_regenerate_title">要重新產生備用碼嗎？</string>
     <string name="settings_account_two_step_regenerate_description">舊的備用碼會立即失效，你在其他瀏覽器上的登入也會被登出。電腦和 raft CLI 會保持連線。你會取得 10 組新的備用碼，請妥善保存。</string>
     <string name="settings_account_two_step_turn_off_title">要關閉兩步驟驗證嗎？</string>
     <string name="settings_account_two_step_turn_off_description">登入時只需要密碼或已連結的帳號。你的驗證器 App 和備用碼都會失效。你在其他瀏覽器上的登入都會被登出。電腦和 raft CLI 會保持連線。</string>
-    <string name="settings_account_two_step_turn_off_description_passkeys">登入時只需要密碼或已連結的帳號。你的驗證器 App 和備用碼都會失效，通行密鑰則會保留。你在其他瀏覽器上的登入都會被登出。電腦和 raft CLI 會保持連線。</string>
+    <string name="settings_account_two_step_turn_off_description_passkeys">登入時只需要密碼或已連結的帳號。你的備用碼會失效，設定過的驗證器 App 也會失效，通行密鑰則會保留。你在其他瀏覽器上的登入都會被登出。電腦和 raft CLI 會保持連線。</string>
     <string name="settings_account_two_step_disabled_toast">兩步驟驗證已關閉</string>
     <string name="settings_account_two_step_choose">選擇</string>
     <string name="settings_account_two_step_choose_passkey_title">通行密鑰</string>

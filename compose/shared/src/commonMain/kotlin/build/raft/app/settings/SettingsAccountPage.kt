@@ -359,6 +359,14 @@ private fun SettingsAccountScreen() {
                 },
         )
     val signedInDevicesState by signedInDevicesStore.state.collectAsState()
+    // Turning two-step on or off, new backup codes and passkey changes can sign the other devices
+    // out (web SignedInDevicesSection `secondFactorRevision`, slock#20388): reload the list.
+    val loginSecurityChangeRevision = loginSecurityState.changeRevision
+    LaunchedEffect(signedInDevicesStore, loginSecurityChangeRevision) {
+        if (loginSecurityChangeRevision > 0L) {
+            signedInDevicesStore.dispatch(SharedSignedInDevicesIntent.ReloadAfterSecurityChange)
+        }
+    }
     val appLoginsStore = rememberSettingsAppLoginsStore(loginSecurityNetworkClient)
     val appLoginsState by appLoginsStore.state.collectAsState()
     val passwordSetupStore = rememberSettingsAccountPasswordSetupStore(loginSecurityNetworkClient)

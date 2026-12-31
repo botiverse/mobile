@@ -241,7 +241,7 @@
     <string name="settings_step_up_passkey_failed">通行密钥验证未能完成。请检查网络后重试，或换一种方式。</string>
     <string name="settings_step_up_failed">验证失败，请重试。</string>
     <string name="settings_step_up_lost_device_description">让丢失的设备退出登录并断开它批准的内容，需要重新验证一次，10 分钟内有效。</string>
-    <string name="settings_step_up_lost_authenticator">装有验证器的设备丢了？</string>
+    <string name="settings_step_up_lost_authenticator">用不了验证器 App 或通行密钥？</string>
     <string name="settings_step_up_recovery_title">无法验证？</string>
     <string name="settings_step_up_recovery_backup_codes_first">备用码可以代替验证器 App 或通行密钥。</string>
     <string name="settings_step_up_recovery_email_description">我们可以发邮件给你一个重置两步验证的链接。为了安全，重置要等 72 小时，期间可以在任何仍登录着的浏览器里取消。</string>
@@ -435,13 +435,13 @@
     <string name="settings_account_two_step_signs_out_notice">开启后，你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
     <string name="settings_account_two_step_unavailable">两步验证暂时不可用。请稍后再试。</string>
     <string name="settings_account_two_step_enabled_notice">两步验证已开启。</string>
-    <string name="settings_account_two_step_codes_description">把这些备用码存到安全的地方。用不了验证器 App 时，每个备用码可以登录一次。它们只显示这一次。</string>
+    <string name="settings_account_two_step_codes_description">把这些备用码存到安全的地方。用不了验证器 App 或通行密钥时，每个备用码可以登录一次。它们只显示这一次。</string>
     <string name="settings_account_two_step_new_codes_title">新的备用码</string>
     <string name="settings_account_two_step_regenerate_title">重新生成备用码？</string>
     <string name="settings_account_two_step_regenerate_description">旧的备用码会立即失效，你在其他浏览器上也会退出登录。电脑和 raft CLI 保持连接。你会拿到 10 个新的备用码，请保存好。</string>
     <string name="settings_account_two_step_turn_off_title">关闭两步验证？</string>
     <string name="settings_account_two_step_turn_off_description">登录时只需要密码或已连接的账号。你的验证器 App 和备用码都会失效。你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
-    <string name="settings_account_two_step_turn_off_description_passkeys">登录时只需要密码或已连接的账号。你的验证器 App 和备用码都会失效，通行密钥会保留。你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
+    <string name="settings_account_two_step_turn_off_description_passkeys">登录时只需要密码或已连接的账号。你的备用码会失效，设置过的验证器 App 也会失效，通行密钥会保留。你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
     <string name="settings_account_two_step_disabled_toast">两步验证已关闭</string>
     <string name="settings_account_two_step_choose">选择</string>
     <string name="settings_account_two_step_choose_passkey_title">通行密钥</string>

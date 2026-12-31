@@ -691,6 +691,37 @@ class SettingsAccountLoginSecurityStoreTest {
         runCurrent()
         assertEquals(LoginSecurityToast.RecoveryCancelled, store.state.value.toast)
         assertNull(store.state.value.security?.recovery)
+        assertEquals(1L, store.state.value.changeRevision)
+    }
+
+    @Test
+    fun changeRevisionIncrementsOnTwoStepAndPasskeyMutationsOnly() = runTest {
+        val dataSource = FakeLoginSecurityDataSource(DataResult.Content(statusOn), DataResult.Content(listOf(passkeyOne, passkeyTwo)))
+        val store = SharedAccountLoginSecurityStore(dataSource, backgroundScope)
+        store.dispatch(SharedAccountLoginSecurityIntent.Refresh)
+        runCurrent()
+        assertEquals(0L, store.state.value.changeRevision, "plain refresh must not trigger downstream reloads")
+
+        // Regenerate backup codes increments changeRevision.
+        store.dispatch(SharedAccountLoginSecurityIntent.OpenRegenerateBackupCodes)
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogInputChanged("123456"))
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogSubmit)
+        runCurrent()
+        assertEquals(1L, store.state.value.changeRevision)
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss)
+
+        // Deleting a passkey increments changeRevision.
+        store.dispatch(SharedAccountLoginSecurityIntent.OpenDeletePasskey(passkeyOne))
+        store.dispatch(SharedAccountLoginSecurityIntent.ConfirmDeletePasskey)
+        runCurrent()
+        assertEquals(2L, store.state.value.changeRevision)
+
+        // Turning two-step verification off increments changeRevision.
+        store.dispatch(SharedAccountLoginSecurityIntent.OpenTurnOffTwoStep)
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogInputChanged("654321"))
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogSubmit)
+        runCurrent()
+        assertEquals(3L, store.state.value.changeRevision)
     }
 
     @Test

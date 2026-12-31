@@ -277,6 +277,11 @@ import kotlinx.coroutines.launch
     val passkeyAssertionCeremony: LoginSecurityPasskeyAssertionCeremony? = null,
     /** One-shot toast to display. */
     val toast: LoginSecurityToast? = null,
+    /**
+     * Incremented whenever two-step verification or passkeys change (matching web
+     * `useSecondFactorSettings.revision`, slock#20388) so Signed-in devices reloads immediately.
+     */
+    val changeRevision: Long = 0L,
 ) {
     /** The sections, the failure card, or nothing (still loading the first time, or off for this person). */
     val visible: Boolean
@@ -411,6 +416,11 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
         if (next != current) mutableState.value = next
     }
 
+    private fun noteSettingsChanged() {
+        update { it.copy(changeRevision = it.changeRevision + 1L) }
+        refresh(force = true)
+    }
+
     private fun refresh(force: Boolean) {
         if (!force && refreshJob?.isActive == true) return
         if (force) refreshJob?.cancel()
@@ -432,6 +442,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                                 SharedAccountLoginSecurityState(
                                     unavailable = true,
                                     nativePasskeyRegistrationAvailable = nativePasskeyRegistrationAvailable,
+                                    changeRevision = current.changeRevision,
                                 )
                             } else {
                                 val nextPasskeys =
@@ -570,7 +581,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                                         toast = LoginSecurityToast.PasskeyAdded(verified.value.name),
                                     )
                                 }
-                                refresh(force = true)
+                                noteSettingsChanged()
                             }
                             is SecondFactorManagementResult.Refused -> handlePasskeyVerifyRefusal(verified.refusal)
                         }
@@ -633,13 +644,13 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                 when (val result = dataSource.removePasskey(dialog.passkey.id, answer = null, signOutAll = dialog.signOutAll)) {
                     is SecondFactorManagementResult.Success -> {
                         update { it.copy(dialog = null, toast = LoginSecurityToast.PasskeyDeleted(dialog.passkey.name)) }
-                        refresh(force = true)
+                        noteSettingsChanged()
                     }
                     is SecondFactorManagementResult.Refused -> {
                         when (val refusal = result.refusal) {
                             is SecondFactorManagementRefusal.PasskeyNotFound -> {
                                 update { it.copy(dialog = null) }
-                                refresh(force = true)
+                                noteSettingsChanged()
                             }
                             is SecondFactorManagementRefusal.StepUpRequired ->
                                 update {
@@ -751,7 +762,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
             is SecondFactorManagementRefusal.AlreadyEnabled,
             is SecondFactorManagementRefusal.StepUpRequired -> {
                 update { it.copy(startingTwoStep = false, dialog = null) }
-                refresh(force = true)
+                noteSettingsChanged()
             }
             else ->
                 update { state ->
@@ -810,7 +821,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                                 }
                             is SecondFactorManagementRefusal.NotEnabled -> {
                                 update { it.copy(startingTwoStep = false) }
-                                refresh(force = true)
+                                noteSettingsChanged()
                             }
                             else -> update { it.copy(startingTwoStep = false, twoStepError = refusal.toGeneralBanner()) }
                         }
@@ -871,7 +882,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                 val result = dataSource.cancelRecovery()
                 if (result is DataResult.Content) {
                     update { it.copy(cancellingRecovery = false, toast = LoginSecurityToast.RecoveryCancelled) }
-                    refresh(force = true)
+                    noteSettingsChanged()
                 } else {
                     update { it.copy(cancellingRecovery = false, toast = LoginSecurityToast.RecoveryCancelFailed) }
                 }
@@ -1030,7 +1041,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
     private fun handleReauthFollowUpRefusal(refusal: SecondFactorManagementRefusal) {
         if (refusal is SecondFactorManagementRefusal.AlreadyEnabled) {
             update { it.copy(dialog = null) }
-            refresh(force = true)
+            noteSettingsChanged()
             return
         }
         val current = mutableState.value.dialog as? LoginSecurityDialog.ReauthPassword
@@ -1047,7 +1058,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                 }
             } else {
                 update { it.copy(dialog = null) }
-                refresh(force = true)
+                noteSettingsChanged()
             }
             return
         }
@@ -1068,7 +1079,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                         when (val result = dataSource.enableSecondFactor(SecondFactorStepUpAnswer.AuthenticatorCode(code))) {
                             is SecondFactorManagementResult.Success -> {
                                 update { it.copy(dialog = LoginSecurityDialog.BackupCodes(codes = result.value, justEnabled = true)) }
-                                refresh(force = true)
+                                noteSettingsChanged()
                             }
                             is SecondFactorManagementResult.Refused -> handleTotpCodeRefusal(result.refusal)
                         }
@@ -1078,7 +1089,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                         when (val result = dataSource.confirmTotp(code)) {
                             is SecondFactorManagementResult.Success -> {
                                 update { it.copy(dialog = null, toast = LoginSecurityToast.TotpUpdated) }
-                                refresh(force = true)
+                                noteSettingsChanged()
                             }
                             is SecondFactorManagementResult.Refused -> handleTotpCodeRefusal(result.refusal)
                         }
@@ -1096,7 +1107,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                 when (val result = dataSource.enableSecondFactor(SecondFactorStepUpAnswer.AuthenticatorCode(code))) {
                     is SecondFactorManagementResult.Success -> {
                         update { it.copy(dialog = LoginSecurityDialog.BackupCodes(codes = result.value, justEnabled = true)) }
-                        refresh(force = true)
+                        noteSettingsChanged()
                     }
                     is SecondFactorManagementResult.Refused -> handleTotpCodeRefusal(result.refusal)
                 }
@@ -1106,7 +1117,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
     private fun handleTotpCodeRefusal(refusal: SecondFactorManagementRefusal) {
         if (refusal is SecondFactorManagementRefusal.AlreadyEnabled) {
             update { it.copy(dialog = null) }
-            refresh(force = true)
+            noteSettingsChanged()
             return
         }
         val (field, banner) = refusal.forTypedMethod(SecondFactorStepUpMethod.Totp)
@@ -1130,13 +1141,13 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                 when (val result = dataSource.renamePasskey(dialog.passkey.id, name)) {
                     is SecondFactorManagementResult.Success -> {
                         update { it.copy(dialog = null, toast = LoginSecurityToast.PasskeyRenamed) }
-                        refresh(force = true)
+                        noteSettingsChanged()
                     }
                     is SecondFactorManagementResult.Refused -> {
                         when (val refusal = result.refusal) {
                             is SecondFactorManagementRefusal.PasskeyNotFound -> {
                                 update { it.copy(dialog = null) }
-                                refresh(force = true)
+                                noteSettingsChanged()
                             }
                             is SecondFactorManagementRefusal.InvalidRequest ->
                                 update { state ->
@@ -1179,12 +1190,12 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
         when (val result = dataSource.regenerateBackupCodes(answer)) {
             is SecondFactorManagementResult.Success -> {
                 update { it.copy(dialog = LoginSecurityDialog.BackupCodes(codes = result.value, justEnabled = false)) }
-                refresh(force = true)
+                noteSettingsChanged()
             }
             is SecondFactorManagementResult.Refused -> {
                 if (result.refusal is SecondFactorManagementRefusal.NotEnabled) {
                     update { it.copy(dialog = null) }
-                    refresh(force = true)
+                    noteSettingsChanged()
                     return
                 }
                 applyConfirmRefusal(result.refusal, method)
@@ -1214,12 +1225,12 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
         when (val result = dataSource.disableSecondFactor(answer)) {
             is SecondFactorManagementResult.Success -> {
                 update { it.copy(dialog = null, toast = LoginSecurityToast.TwoStepDisabled) }
-                refresh(force = true)
+                noteSettingsChanged()
             }
             is SecondFactorManagementResult.Refused -> {
                 if (result.refusal is SecondFactorManagementRefusal.NotEnabled) {
                     update { it.copy(dialog = null) }
-                    refresh(force = true)
+                    noteSettingsChanged()
                     return
                 }
                 applyConfirmRefusal(result.refusal, method)
@@ -1258,13 +1269,13 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                 when (val result = dataSource.removePasskey(target.passkey.id, answer = answer, signOutAll = target.signOutAll)) {
                     is SecondFactorManagementResult.Success -> {
                         update { it.copy(dialog = null, toast = LoginSecurityToast.PasskeyDeleted(target.passkey.name)) }
-                        refresh(force = true)
+                        noteSettingsChanged()
                     }
                     is SecondFactorManagementResult.Refused -> {
                         when (val refusal = result.refusal) {
                             is SecondFactorManagementRefusal.PasskeyNotFound -> {
                                 update { it.copy(dialog = null) }
-                                refresh(force = true)
+                                noteSettingsChanged()
                             }
                             is SecondFactorManagementRefusal.LastFactor ->
                                 update {
@@ -1397,12 +1408,12 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
         when (val result = dataSource.enableSecondFactor(answer)) {
             is SecondFactorManagementResult.Success -> {
                 update { it.copy(dialog = LoginSecurityDialog.BackupCodes(codes = result.value, justEnabled = true)) }
-                refresh(force = true)
+                noteSettingsChanged()
             }
             is SecondFactorManagementResult.Refused -> {
                 if (result.refusal is SecondFactorManagementRefusal.AlreadyEnabled) {
                     update { it.copy(dialog = null) }
-                    refresh(force = true)
+                    noteSettingsChanged()
                     return
                 }
                 val banner = result.refusal.forPasskeyBanner()

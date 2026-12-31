@@ -386,6 +386,119 @@ class SignedInDevicesTest {
         assertEquals(1, store.state.value.signOut?.disconnectPreview?.computers?.size)
     }
 
+    @Test
+    fun reloadAfterSecurityChangeRefreshesListAndSignOutOthersKeepsItsQuestionWhenOthersDisappear() = runTest {
+        val network =
+            ScriptedAgentControlsNetworkClient().apply {
+                respond("GET", "me/sessions", 200, list)
+                respond("GET", "me/sessions/disconnect-preview?action=lost_device_others", 200, """{"computers":[],"agentKeys":0}""")
+                respond("GET", "me/sessions", 200, onlyThisOne)
+                respond("POST", "me/sessions/revoke-others", 200, """{"revoked":0,"cascade":"none"}""")
+                respond("GET", "me/sessions", 200, onlyThisOne)
+            }
+        val store = store(network)
+        store.dispatch(SharedSignedInDevicesIntent.Refresh)
+        runCurrent()
+        assertEquals(3, store.state.value.list?.sessions?.size)
+
+        store.dispatch(SharedSignedInDevicesIntent.OpenSignOutOthers)
+        runCurrent()
+        assertEquals(SignedInDevicesSignOutTarget.Others, store.state.value.signOut?.target)
+        assertFalse(store.state.value.signOut!!.leftovers)
+
+        // Two-step or passkey change reloads the list and removes the other sign-ins while the dialog is open.
+        store.dispatch(SharedSignedInDevicesIntent.ReloadAfterSecurityChange)
+        runCurrent()
+        assertEquals(1, store.state.value.list?.sessions?.size)
+        assertFalse(store.state.value.list!!.othersListed)
+
+        // Must stay the Others ("Sign out") question, NOT morph into Leftovers' Disconnect (lost_device).
+        val dialog = assertNotNull(store.state.value.signOut)
+        assertEquals(SignedInDevicesSignOutTarget.Others, dialog.target)
+        assertFalse(dialog.leftovers)
+        assertEquals(SignedInDeviceRevokeReason.SignOut, dialog.reasonToSend)
+        assertEquals(SignedInDeviceLostReach(2, 0), dialog.reach)
+
+        store.dispatch(SharedSignedInDevicesIntent.Confirm)
+        runCurrent()
+        assertNull(store.state.value.signOut)
+        assertEquals("""{"reason":"sign_out"}""", network.requests.single { it.path == "me/sessions/revoke-others" }.bodyText)
+        assertEquals(SignedInDevicesNotice.SignedOutAll(0, cascadePending = false), store.state.value.notice)
+    }
+
+    @Test
+    fun leftoversDialogBecomesOthersQuestionWhenAnotherSignInAppearsOnReload() = runTest {
+        val previewBody =
+            """{"computers":[{"kind":"computer","id":"comp-1","name":"Studio Mac","serverId":"srv-1","serverName":"Botiverse","agentCount":1}],"agentKeys":0}"""
+        val network =
+            ScriptedAgentControlsNetworkClient().apply {
+                respond("GET", "me/sessions", 200, onlyThisOne)
+                respond("GET", "me/sessions/disconnect-preview?action=lost_device_others", 200, previewBody)
+                respond("GET", "me/sessions", 200, list)
+                respond("POST", "me/sessions/revoke-others", 200, """{"revoked":2,"cascade":"none"}""")
+                respond("GET", "me/sessions", 200, onlyThisOne)
+            }
+        val store = store(network)
+        store.dispatch(SharedSignedInDevicesIntent.Refresh)
+        runCurrent()
+        store.dispatch(SharedSignedInDevicesIntent.OpenSignOutOthers)
+        runCurrent()
+
+        val initialDialog = assertNotNull(store.state.value.signOut)
+        assertEquals(SignedInDevicesSignOutTarget.Leftovers, initialDialog.target)
+        assertTrue(initialDialog.leftovers)
+        assertEquals(SignedInDeviceRevokeReason.LostDevice, initialDialog.reasonToSend)
+
+        // Another device appears meanwhile when the list reloads.
+        store.dispatch(SharedSignedInDevicesIntent.ReloadAfterSecurityChange)
+        runCurrent()
+        assertTrue(store.state.value.list!!.othersListed)
+
+        val escalated = assertNotNull(store.state.value.signOut)
+        assertEquals(SignedInDevicesSignOutTarget.Others, escalated.target)
+        assertFalse(escalated.leftovers)
+        assertTrue(escalated.hasChoice)
+        assertEquals(SignedInDeviceRevokeReason.SignOut, escalated.reasonToSend)
+        assertEquals("Studio Mac", escalated.disconnectPreview?.computers?.single()?.name)
+
+        store.dispatch(SharedSignedInDevicesIntent.Confirm)
+        runCurrent()
+        assertNull(store.state.value.signOut)
+        assertEquals("""{"reason":"sign_out"}""", network.requests.single { it.path == "me/sessions/revoke-others" }.bodyText)
+        assertEquals(SignedInDevicesNotice.SignedOutAll(2, cascadePending = false), store.state.value.notice)
+    }
+
+    @Test
+    fun leftoversDialogEscalatesAfterCancelledReauthWhenListReloadedWhileSubmitting() = runTest {
+        val network =
+            ScriptedAgentControlsNetworkClient().apply {
+                respond("GET", "me/sessions", 200, onlyThisOne)
+                respond("GET", "me/sessions/disconnect-preview?action=lost_device_others", 200, """{"computers":[],"agentKeys":0}""")
+                respond("POST", "me/sessions/revoke-others", 403, reauthRequired)
+                respond("GET", "me/sessions", 200, list)
+            }
+        val store = store(network)
+        store.dispatch(SharedSignedInDevicesIntent.AccountKnown(passwordConfigured = true, email = "me@raft.build"))
+        store.dispatch(SharedSignedInDevicesIntent.Refresh)
+        runCurrent()
+        store.dispatch(SharedSignedInDevicesIntent.OpenSignOutOthers)
+        store.dispatch(SharedSignedInDevicesIntent.Confirm)
+        runCurrent()
+        assertNotNull(store.state.value.reauth)
+
+        // List reloads while reauth is open and another device is now listed.
+        store.dispatch(SharedSignedInDevicesIntent.ReloadAfterSecurityChange)
+        runCurrent()
+        store.dispatch(SharedSignedInDevicesIntent.ReauthClose)
+        runCurrent()
+
+        val dialog = assertNotNull(store.state.value.signOut)
+        assertFalse(dialog.submitting)
+        assertEquals(SignedInDevicesSignOutTarget.Others, dialog.target)
+        assertFalse(dialog.leftovers)
+        assertEquals(SignedInDeviceRevokeReason.SignOut, dialog.reasonToSend)
+    }
+
     private fun TestScope.store(network: ScriptedAgentControlsNetworkClient) =
         SharedSignedInDevicesStore(NetworkSignedInDevicesDataSource(network), this)
 }
