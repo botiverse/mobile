@@ -8525,4 +8525,16 @@
     <string name="task_after_notice_deleted_can_start">#%1$s「%2$s」が削除されたので、#%3$s「%4$s」はその後に開始する設定ではなくなりました。#%3$s を開始できます。</string>
     <string name="task_after_notice_added">%1$s が #%2$s を #%3$s「%4$s」の後に開始するよう設定しました。</string>
     <string name="task_after_notice_removed">%1$s が依存関係を外しました。#%2$s は #%3$s「%4$s」の後に開始する設定ではなくなりました。</string>
+    <string name="settings_computers_add_computer_own_only">自分だけが使えるコンピューターを追加</string>
+    <string name="settings_computers_rack_group_whose">誰のコンピューターか</string>
+    <string name="settings_computers_rack_group_mine">自分の</string>
+    <string name="settings_computers_rack_group_shared">共用</string>
+    <string name="settings_computers_rack_group_members">メンバーの</string>
+    <string name="settings_computers_force_unbind_action">強制的に解除</string>
+    <string name="settings_computers_placement_only_you">自分のみ</string>
+    <string name="settings_computers_placement_unnamed_others_one">他%1$d人</string>
+    <string name="settings_computers_placement_unnamed_others_other">他%1$d人</string>
+    <string name="settings_computers_placement_unnamed_people_one">%1$d人</string>
+    <string name="settings_computers_placement_unnamed_people_other">%1$d人</string>
+    <string name="agent_create_on_no_list_nobody">このサーバーのどのコンピューターのリストにも、あなたは入っていません。</string>
 </resources>

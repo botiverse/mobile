@@ -136,6 +136,7 @@ import build.raft.app.RaftType
 import build.raft.app.SharedCreateAgentDialog
 import build.raft.app.SharedCreateAgentDialogSubmit
 import build.raft.app.SharedCreateAgentMachineOption
+import build.raft.app.createAgentPickerMachines
 import build.raft.app.animateScrollToTopExpressive
 import build.raft.app.busyThroughWorkers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -175,6 +176,8 @@ internal fun MembersRouteContent(
      * When true, the agents "+" is rendered. When false, the "+" is hidden.
      */
     canCreateAgents: Boolean = false,
+    /** False for owners/admins; true for a member creating on Computers only (no External menu / no hosted runtime; slock #20326). */
+    canCreateAgentsOnComputersOnly: Boolean = false,
     agentsApiClient: build.raft.app.data.RaftAgentsApiClient? = null,
     /**
      * Task #409: current session's user id, used as the persistence scope for
@@ -213,6 +216,7 @@ internal fun MembersRouteContent(
         agentStatusResolver = agentStatusResolver,
         memberAvatarResolver = memberAvatarResolver,
         canCreateAgents = canCreateAgents,
+        canCreateAgentsOnComputersOnly = canCreateAgentsOnComputersOnly,
         createAgent = createAgent,
         inviteHuman = inviteHuman,
         bottomContentPadding = bottomContentPadding,
@@ -237,6 +241,7 @@ internal fun MembersListContent(
     agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     canCreateAgents: Boolean = false,
+    canCreateAgentsOnComputersOnly: Boolean = false,
     createAgent: MembersCreateAgentInputs = MembersCreateAgentInputs(),
     inviteHuman: MembersInviteHumanInputs = MembersInviteHumanInputs(),
     agentsApiClient: build.raft.app.data.RaftAgentsApiClient? = null,
@@ -519,6 +524,7 @@ internal fun MembersListContent(
                     } else {
                         null
                     },
+                createAgentOnComputersOnly = canCreateAgentsOnComputersOnly,
             )
             if (showUsageSwitch) {
                 MembersAgentsViewBar(state = usageState, today = usageToday)
@@ -753,9 +759,13 @@ internal fun MembersListContent(
         RaftCreateExternalAgentDialog(host = externalCreateHost, onClose = { activeCreateAgentMode = null })
     } else if (activeCreateAgent && submit != null) {
         val scope = rememberCoroutineScope()
+        val visibleCreateAgentMachines =
+            remember(createAgentMachines, canCreateAgentsOnComputersOnly) {
+                createAgentPickerMachines(createAgentMachines, canCreateAgentsByRole = !canCreateAgentsOnComputersOnly)
+            }
         SharedCreateAgentDialog(
             external = activeCreateAgentMode == MembersCreateAgentMode.External,
-            offersHosting = true,
+            offersHosting = !canCreateAgentsOnComputersOnly,
             submitting = createAgentSubmitting,
             errorMessage = createAgentError,
             errorFieldKeys = createAgentErrorFields,
@@ -764,7 +774,7 @@ internal fun MembersListContent(
             onUpgrade = createAgent.createAgentUpgrade,
             onUpgradeWithAgentName = createAgent.createAgentUpgradeWithName,
             onAddComputer = createAgent.createAgentAddComputer,
-            machines = createAgentMachines,
+            machines = visibleCreateAgentMachines,
             machinesLoading = createAgentMachinesLoading,
             machinesErrorMessage = createAgentMachinesErrorMessage,
             onMachinesRetry = createAgentRetryMachines,
@@ -950,6 +960,7 @@ private fun MembersToolbar(
     onGrouping: (MembersAgentsGrouping) -> Unit,
     onInviteHuman: (() -> Unit)?,
     onCreateAgent: ((MembersCreateAgentMode) -> Unit)?,
+    createAgentOnComputersOnly: Boolean = false,
 ) {
     val labels =
         mapOf(
@@ -1030,24 +1041,34 @@ private fun MembersToolbar(
             },
         primary =
             onCreateAgent?.let { create ->
-                RaftFitToolbarPrimary(
-                    text = createLabel,
-                    onClick = { create(MembersCreateAgentMode.Managed) },
-                    icon = { MembersToolbarIcon(RaftLucideIconName.Bot) },
-                    menuLabel = createMoreLabel,
-                    menu = { dismiss ->
-                        RaftMenuItem(
-                            text = externalLabel,
-                            leadingIcon = { MembersMenuIcon(RaftLucideIconName.Plug) },
-                            onClick = {
-                                dismiss()
-                                create(MembersCreateAgentMode.External)
-                            },
-                        )
-                    },
-                    testTag = MembersCreateAgentTestTag,
-                    menuTestTag = MembersCreateAgentMenuTestTag,
-                )
+                if (createAgentOnComputersOnly) {
+                    // Web MembersCreateAgentButton (`onComputersOnly`, slock #20326): plain button, no External menu.
+                    RaftFitToolbarPrimary(
+                        text = createLabel,
+                        onClick = { create(MembersCreateAgentMode.Managed) },
+                        icon = { MembersToolbarIcon(RaftLucideIconName.Bot) },
+                        testTag = MembersCreateAgentTestTag,
+                    )
+                } else {
+                    RaftFitToolbarPrimary(
+                        text = createLabel,
+                        onClick = { create(MembersCreateAgentMode.Managed) },
+                        icon = { MembersToolbarIcon(RaftLucideIconName.Bot) },
+                        menuLabel = createMoreLabel,
+                        menu = { dismiss ->
+                            RaftMenuItem(
+                                text = externalLabel,
+                                leadingIcon = { MembersMenuIcon(RaftLucideIconName.Plug) },
+                                onClick = {
+                                    dismiss()
+                                    create(MembersCreateAgentMode.External)
+                                },
+                            )
+                        },
+                        testTag = MembersCreateAgentTestTag,
+                        menuTestTag = MembersCreateAgentMenuTestTag,
+                    )
+                }
             },
         moreLabel = stringResource(Res.string.list_toolbar_more),
         horizontalPadding = MembersListContainerInset + RaftAppSpacing.Sm,

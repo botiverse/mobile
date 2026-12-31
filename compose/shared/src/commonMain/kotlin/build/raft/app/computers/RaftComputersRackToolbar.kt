@@ -279,15 +279,15 @@ private fun raftRackRuntimeChoice(
     )
 }
 
-/** Web `RackGroupSelect`: "Group", or "Group: Name prefix" and filled once grouped. */
+/** Web `RackGroupSelect`: "Group", or "Group: Name prefix" and filled once off its default (`Whose`). */
 @Composable
 private fun raftRackGroupChoice(
     groupBy: ComputersRackGroupBy,
     onIntent: (RaftComputersRackToolbarIntent) -> Unit,
 ): RaftFitToolbarChoice {
-    val grouped = groupBy != ComputersRackGroupBy.None
+    val chosen = groupBy != ComputersRackGroupBy.Default
     val label =
-        if (grouped) {
+        if (chosen) {
             stringResource(Res.string.settings_computers_rack_group_button, raftRackGroupByLabel(groupBy))
         } else {
             stringResource(Res.string.settings_computers_rack_group_label)
@@ -301,7 +301,7 @@ private fun raftRackGroupChoice(
         onSelect = { key -> ComputersRackGroupBy.entries.firstOrNull { it.storageKey == key }?.let { onIntent(RaftComputersRackToolbarIntent.SetGroupBy(it)) } },
         heading = stringResource(Res.string.list_toolbar_group),
         contentDescription = label,
-        applied = grouped,
+        applied = chosen,
         testTag = RaftComputersRackTags.Group,
     )
 }
@@ -463,6 +463,7 @@ internal fun raftRackRuntimeLabel(runtime: RaftComputersRackRuntimeFilter): Stri
 internal fun raftRackGroupByLabel(groupBy: ComputersRackGroupBy): String =
     stringResource(
         when (groupBy) {
+            ComputersRackGroupBy.Whose -> Res.string.settings_computers_rack_group_whose
             ComputersRackGroupBy.None -> Res.string.settings_computers_rack_group_none
             ComputersRackGroupBy.Prefix -> Res.string.settings_computers_rack_group_prefix
             ComputersRackGroupBy.Provider -> Res.string.settings_computers_rack_group_provider

@@ -55,6 +55,7 @@ class SetupDialogLinkTest {
             listOf(
                 StoredAuthServer(id = "server-1", name = "Server", slug = "server", role = "member"),
                 StoredAuthServer(id = "server-2", name = "Acme", slug = "acme", role = "admin"),
+                StoredAuthServer(id = "server-3", name = "GuestHub", slug = "guesthub", role = "guest"),
             )
         return StoredAuthSession(
             user = StoredAuthUser(id = "user-1", email = "user@example.test", displayName = "User"),
@@ -155,21 +156,27 @@ class SetupDialogLinkTest {
     }
 
     @Test
-    fun executeOpensTheDialogForAdminsThePageAloneForMembersAndNotFoundForOtherServers() = runTest {
+    fun executeOpensTheDialogForAdminsAndMembersThePageAloneForGuestsAndNotFoundForOtherServers() = runTest {
         // An admin of another server: switch, then Computers with the dialog.
         val admin = FakeSetupDialogHost(session("server-1"))
         executeRaftSetupDialogLink(RaftPendingSetupDialogLink(1L, RaftSetupDialogLink("ACME", RaftSetupDialog.CreateAgent), 1_000L, "tap"), admin)
         assertEquals(listOf("server-2"), admin.switchedServers)
         assertEquals(listOf<Triple<String, RaftSetupDialog?, Boolean>>(Triple("server-2", RaftSetupDialog.CreateAgent, true)), admin.opened)
 
-        // A member (no registerMachines / createAgents): the page, no dialog, as web opens nothing.
+        // A member (slock #20326): Computers page receives the pending dialog and decides from the machine list.
         val member = FakeSetupDialogHost(session("server-1"))
         executeRaftSetupDialogLink(RaftPendingSetupDialogLink(2L, RaftSetupDialogLink("server", RaftSetupDialog.AddComputer), 1_000L, "tap"), member)
         assertTrue(member.switchedServers.isEmpty())
-        assertEquals(listOf<Triple<String, RaftSetupDialog?, Boolean>>(Triple("server-1", null, false)), member.opened)
+        assertEquals(listOf<Triple<String, RaftSetupDialog?, Boolean>>(Triple("server-1", RaftSetupDialog.AddComputer, false)), member.opened)
+
+        // A guest: the page alone, no dialog.
+        val guest = FakeSetupDialogHost(session("server-3"))
+        executeRaftSetupDialogLink(RaftPendingSetupDialogLink(3L, RaftSetupDialogLink("guesthub", RaftSetupDialog.AddComputer), 1_000L, "tap"), guest)
+        assertTrue(guest.switchedServers.isEmpty())
+        assertEquals(listOf<Triple<String, RaftSetupDialog?, Boolean>>(Triple("server-3", null, false)), guest.opened)
 
         val stranger = FakeSetupDialogHost(session("server-1"))
-        executeRaftSetupDialogLink(RaftPendingSetupDialogLink(3L, RaftSetupDialogLink("elsewhere", RaftSetupDialog.AddComputer), 1_000L, "tap"), stranger)
+        executeRaftSetupDialogLink(RaftPendingSetupDialogLink(4L, RaftSetupDialogLink("elsewhere", RaftSetupDialog.AddComputer), 1_000L, "tap"), stranger)
         assertEquals(1, stranger.serverNotFound)
         assertTrue(stranger.opened.isEmpty())
     }
@@ -187,10 +194,50 @@ class SetupDialogLinkTest {
     }
 
     @Test
-    fun computersPageOpensCreateAgentOnlyOnceLoadedAndAllowed() {
+    fun computersPageOpensAddAndCreateAgentOnlyOnceLoadedAndAllowed() {
+        assertNull(raftComputersOpenAddOnLoad(ScreenLoadState.Loading))
+        assertEquals(true, raftComputersOpenAddOnLoad(ScreenLoadState.Content(SettingsComputersSnapshot(emptyList(), canAddComputer = true))))
+        assertEquals(false, raftComputersOpenAddOnLoad(ScreenLoadState.Content(SettingsComputersSnapshot(emptyList(), canAddComputer = false))))
+
         assertNull(raftComputersOpenCreateAgentOnLoad(ScreenLoadState.Loading))
         assertEquals(true, raftComputersOpenCreateAgentOnLoad(ScreenLoadState.Content(SettingsComputersSnapshot(emptyList(), canAddComputer = true))))
         assertEquals(false, raftComputersOpenCreateAgentOnLoad(ScreenLoadState.Content(SettingsComputersSnapshot(emptyList(), canAddComputer = false))))
+        val memberComputer =
+            build.raft.app.data.SettingsComputerSnapshot(
+                id = "m-1",
+                name = "Lin Mac",
+                daemonVersion = "",
+                isComputer = true,
+                online = true,
+                placementEditor = "attacher",
+                canCreateAgents = true,
+            )
+        assertEquals(
+            true,
+            raftComputersOpenCreateAgentOnLoad(
+                ScreenLoadState.Content(
+                    SettingsComputersSnapshot(
+                        computers = listOf(memberComputer),
+                        canAddComputer = false,
+                        serverCanAddComputer = false,
+                        canManageServer = false,
+                    )
+                )
+            ),
+        )
+        assertEquals(
+            false,
+            raftComputersOpenCreateAgentOnLoad(
+                ScreenLoadState.Content(
+                    SettingsComputersSnapshot(
+                        computers = listOf(memberComputer.copy(canCreateAgents = false)),
+                        canAddComputer = true,
+                        serverCanAddComputer = true,
+                        canManageServer = false,
+                    )
+                )
+            ),
+        )
         assertEquals(false, raftComputersOpenCreateAgentOnLoad(ScreenLoadState.Error(ScreenError(code = "network", retryable = true))))
     }
 

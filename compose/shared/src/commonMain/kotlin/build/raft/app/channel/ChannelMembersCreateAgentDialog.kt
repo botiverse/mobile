@@ -46,6 +46,8 @@ internal fun ChannelMembersCreateAgentDialog(
     onUpgrade: (() -> Unit)? = null,
     /** Like [onUpgrade], carrying the agent name for Pro seat requests. */
     onUpgradeWithAgentName: ((String) -> Unit)? = null,
+    /** False for a non-admin member creating on Computers only (no hosted runtime, filtered picker; slock #20326). */
+    canCreateAgentsByRole: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val picker by remember(computersStore, owner) {
@@ -145,12 +147,20 @@ internal fun ChannelMembersCreateAgentDialog(
         onRetry = { submit(null) },
         onDismiss = onDismiss,
     ) {
+        val dialogMachines =
+            remember(picker.machines, mode, canCreateAgentsByRole) {
+                if (mode.requiresComputerSelection()) {
+                    createAgentPickerMachines(picker.machines, canCreateAgentsByRole)
+                } else {
+                    emptyList()
+                }
+            }
         SharedCreateAgentDialog(
             external = mode == MembersCreateAgentMode.External,
-            offersHosting = true,
+            offersHosting = canCreateAgentsByRole,
             autoJoinChannelName = channelName,
             submitting = submitting, errorMessage = error, initialName = initialName,
-            machines = if (mode.requiresComputerSelection()) picker.machines else emptyList(),
+            machines = dialogMachines,
             machinesLoading = mode.requiresComputerSelection() && picker.initialLoadInFlight,
             machinesErrorMessage = if (mode.requiresComputerSelection() && picker.initialLoadError != null) failedLabel else null,
             onMachinesRetry = { computersStore.dispatch(SharedComputersIntent.RefreshComputerPicker(owner.serverId, DataRequestPriority.Visible)) },

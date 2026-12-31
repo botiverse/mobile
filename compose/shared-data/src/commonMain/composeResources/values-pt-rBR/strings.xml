@@ -8524,4 +8524,16 @@
     <string name="task_after_notice_deleted_can_start">#%1$s “%2$s” foi excluída, então #%3$s “%4$s” não começa mais depois dela. #%3$s pode começar.</string>
     <string name="task_after_notice_added">%1$s fez #%2$s começar depois de #%3$s “%4$s”.</string>
     <string name="task_after_notice_removed">%1$s removeu uma dependência: #%2$s não começa mais depois de #%3$s “%4$s”.</string>
+    <string name="settings_computers_add_computer_own_only">Adicionar um computador que só você pode usar</string>
+    <string name="settings_computers_rack_group_whose">De quem é</string>
+    <string name="settings_computers_rack_group_mine">Meus</string>
+    <string name="settings_computers_rack_group_shared">Compartilhados</string>
+    <string name="settings_computers_rack_group_members">Dos membros</string>
+    <string name="settings_computers_force_unbind_action">Desvincular à força</string>
+    <string name="settings_computers_placement_only_you">Só você</string>
+    <string name="settings_computers_placement_unnamed_others_one">mais %1$d pessoa</string>
+    <string name="settings_computers_placement_unnamed_others_other">mais %1$d pessoas</string>
+    <string name="settings_computers_placement_unnamed_people_one">%1$d pessoa</string>
+    <string name="settings_computers_placement_unnamed_people_other">%1$d pessoas</string>
+    <string name="agent_create_on_no_list_nobody">Você não está na lista de nenhum computador deste servidor.</string>
 </resources>

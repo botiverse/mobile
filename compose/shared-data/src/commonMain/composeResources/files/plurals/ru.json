@@ -1157,5 +1157,17 @@
   "few": "После %1$d задач",
   "many": "После %1$d задач",
   "other": "После %1$d задачи"
+ },
+ "settings_computers_placement_unnamed_others": {
+  "one": "ещё %1$d человек",
+  "few": "ещё %1$d человека",
+  "many": "ещё %1$d человек",
+  "other": "ещё %1$d человека"
+ },
+ "settings_computers_placement_unnamed_people": {
+  "one": "%1$d человек",
+  "few": "%1$d человека",
+  "many": "%1$d человек",
+  "other": "%1$d человека"
  }
 }

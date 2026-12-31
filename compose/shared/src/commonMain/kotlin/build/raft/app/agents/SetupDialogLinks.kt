@@ -125,13 +125,18 @@ internal class RaftSetupDialogLinkInbox(
 }
 
 /**
- * Whether the viewer may open [dialog] on [server]: web's `registerMachines` / `createAgents`,
- * which `serverPermissions.ts` grants to owners and admins only (mobile `canManageSettings`).
+ * Whether the viewer may open [dialog] on [server] (web `SetupDialogLinkIntent.tsx`, slock #20326):
+ * owners and admins always qualify by role; non-guest members qualify when the server's machine list
+ * answers `canAddComputer` / `canCreateAgents` (verified on the Computers page once loaded). Guests
+ * may never add a Computer or create an agent.
  */
 internal fun canOpenSetupDialogFromLink(server: StoredAuthServer, dialog: RaftSetupDialog): Boolean =
     when (dialog) {
         RaftSetupDialog.AddComputer,
-        RaftSetupDialog.CreateAgent -> server.toServerSummary().permissions.canManageSettings
+        RaftSetupDialog.CreateAgent -> {
+            val summary = server.toServerSummary()
+            summary.permissions.canManageSettings || !summary.role.equals("guest", ignoreCase = true)
+        }
     }
 
 /** Shell hooks needed by [executeRaftSetupDialogLink]. */

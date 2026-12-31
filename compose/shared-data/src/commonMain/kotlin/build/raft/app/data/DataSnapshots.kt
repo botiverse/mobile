@@ -2786,6 +2786,8 @@ data class SettingsComputersSnapshot(
     val canAddComputer: Boolean = false,
     /** Server-authoritative `canAddComputer` from `GET /api/servers/:id/machines` (slock #20326); null on older servers. */
     val serverCanAddComputer: Boolean? = null,
+    /** True when the viewer's server role can manage machines (`owner` / `admin`; web `capabilities.editMachines`). */
+    val canManageServer: Boolean = false,
     val addComputerUnavailableReason: String? = null,
     val latestDaemonVersion: String? = null,
     val latestComputerVersion: String? = null,

@@ -1522,6 +1522,8 @@ private fun List<ComputerSummary>.toCreateAgentMachineOptions(userId: String?): 
             controlledByCurrentUser = machine.controlledByCurrentUser,
             cloudState = machine.cloudState,
             canPlaceAgents = machine.canPlaceAgents,
+            canCreateAgents = machine.canCreateAgents,
+            isMemberOwnComputer = machine.isMemberOwnComputer,
             creatorName =
                 machine.creator?.displayName?.takeIf { it.isNotBlank() }
                     ?: machine.creator?.name?.takeIf { it.isNotBlank() },

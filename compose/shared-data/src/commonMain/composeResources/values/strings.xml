@@ -8526,4 +8526,16 @@
     <string name="task_after_notice_deleted_can_start">#%1$s "%2$s" was deleted, so #%3$s "%4$s" no longer starts after it. #%3$s can start.</string>
     <string name="task_after_notice_added">%1$s set #%2$s to start after #%3$s "%4$s".</string>
     <string name="task_after_notice_removed">%1$s removed a dependency: #%2$s no longer starts after #%3$s "%4$s".</string>
+    <string name="settings_computers_add_computer_own_only">Add a computer only you can use</string>
+    <string name="settings_computers_rack_group_whose">Whose computer</string>
+    <string name="settings_computers_rack_group_mine">Mine</string>
+    <string name="settings_computers_rack_group_shared">Shared</string>
+    <string name="settings_computers_rack_group_members">Members'</string>
+    <string name="settings_computers_force_unbind_action">Force unbind</string>
+    <string name="settings_computers_placement_only_you">Only you</string>
+    <string name="settings_computers_placement_unnamed_others_one">%1$d other</string>
+    <string name="settings_computers_placement_unnamed_others_other">%1$d others</string>
+    <string name="settings_computers_placement_unnamed_people_one">%1$d person</string>
+    <string name="settings_computers_placement_unnamed_people_other">%1$d people</string>
+    <string name="agent_create_on_no_list_nobody">You aren't on the list of any Computer in this server.</string>
 </resources>

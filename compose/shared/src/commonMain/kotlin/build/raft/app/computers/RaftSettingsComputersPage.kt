@@ -135,8 +135,11 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.data.SettingsComputerOwnerRequest
 import build.raft.designsystem.components.RaftToastIntent
 import build.raft.app.data.COMPUTER_ACTION_SCAN_WORKSPACES
+import build.raft.app.data.ComputerAgentOwner
+import build.raft.app.data.ComputerOthersAgent
 import build.raft.app.data.ComputerOthersAgentsRepository
 import build.raft.app.data.NetworkComputerOthersAgentsRepository
+import build.raft.app.data.isOwnComputerAgent
 import build.raft.app.data.RaftAuthSessionStore
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.BundledRuntimeCatalog
@@ -294,23 +297,26 @@ internal fun RaftSettingsComputersRoute(pageVisible: Boolean = true) {
  * The pending "open Add Computer" request against the page's load: null while it is still loading
  * (wait), true once its snapshot is in (open), false when the load ended without one (drop).
  */
-internal fun raftComputersOpenAddOnLoad(state: ScreenLoadState<*>): Boolean? =
+internal fun raftComputersOpenAddOnLoad(state: ScreenLoadState<SettingsComputersSnapshot>): Boolean? =
     when (state) {
         ScreenLoadState.Loading -> null
-        is ScreenLoadState.Content -> true
+        is ScreenLoadState.Content -> state.data.canAddComputer
         else -> false
     }
 
 /**
  * The pending "open Create Agent" link request against the page's load: null while loading (wait),
- * the snapshot's add permission once it is in (owners and admins; the link already checked the
- * role), true for a server with no computers yet (the form then offers Add Computer), false when
- * the load failed or was refused.
+ * true when the viewer may create agents by role or on at least one Computer (`canCreateAgents`,
+ * slock #20326), true for an empty server snapshot with legacy role permission, false when the
+ * load failed or was refused.
  */
 internal fun raftComputersOpenCreateAgentOnLoad(state: ScreenLoadState<SettingsComputersSnapshot>): Boolean? =
     when (state) {
         ScreenLoadState.Loading -> null
-        is ScreenLoadState.Content -> state.data.canAddComputer
+        is ScreenLoadState.Content ->
+            state.data.canManageServer ||
+                state.data.computers.any { it.canCreateAgents == true } ||
+                (state.data.serverCanAddComputer == null && state.data.canAddComputer)
         is ScreenLoadState.Empty -> true
         is ScreenLoadState.Error,
         is ScreenLoadState.NoPermission -> false
@@ -795,6 +801,7 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
                 serverId = currentServerId,
                 // Mine first: the signed-in person's own computers (attached or owned) lead.
                 currentUserId = routeOwner?.accountId,
+                members = membersEntry?.members.orEmpty(),
                 agentsByMachine = agentsByMachine,
                 agentStatusResolver = agentStatusResolver,
                 usageLoads = usageLoads,
@@ -925,6 +932,7 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
         }
     }
     val createAgentFor = createAgentMachineId
+    val canCreateAgentsByRole = (model as? RaftComputersListModel.Content)?.canManageServer == true
     if (createAgentOwner != null && createAgentFor != null) {
         RaftComputerCreateAgentDialog(
             owner = createAgentOwner,
@@ -955,6 +963,7 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
                         agentName.trim().takeIf { it.isNotEmpty() }?.let { build.raft.app.data.SeatRequestPurpose.AgentCreate(it) },
                 )
             },
+            canCreateAgentsByRole = canCreateAgentsByRole,
         )
     }
 }
@@ -1003,6 +1012,8 @@ internal fun RaftSettingsComputersContent(
     serverId: String? = null,
     /** The signed-in person: with no sort chosen (Mine first) their computers, attached or owned, lead. */
     currentUserId: String? = null,
+    /** Server roster for `RaftComputerAudience` human names and avatars on member-owned Computers. */
+    members: List<MemberProfile> = emptyList(),
     /** The loading skeleton pulses; screenshots draw its resting frame. */
     skeletonAnimated: Boolean = true,
 ) {
@@ -1122,6 +1133,7 @@ internal fun RaftSettingsComputersContent(
                         onToolbarIntent = onToolbarIntent,
                         serverId = serverId,
                         currentUserId = currentUserId,
+                        members = members,
                         nowMillis = nowMillis,
                     )
             }
@@ -1168,16 +1180,28 @@ private fun RaftComputersRackBody(
     onToolbarIntent: (RaftComputersRackToolbarIntent) -> Unit,
     serverId: String?,
     currentUserId: String?,
+    members: List<MemberProfile>,
     nowMillis: Long,
 ) {
     val groupLabels =
         RaftRackGroupLabels(
             personal = stringResource(Res.string.settings_computers_rack_group_personal),
             other = stringResource(Res.string.settings_computers_rack_group_other),
+            mine = stringResource(Res.string.settings_computers_rack_group_mine),
+            shared = stringResource(Res.string.settings_computers_rack_group_shared),
+            members = stringResource(Res.string.settings_computers_rack_group_members),
         )
     val layout =
-        remember(model.computers, toolbarModel, toolbar.groupBy, usageLoads, groupLabels, currentUserId) {
-            raftComputersRackLayout(model.computers, toolbarModel, toolbar.groupBy, usageLoads, groupLabels, currentUserId)
+        remember(model.computers, toolbarModel, toolbar.groupBy, usageLoads, groupLabels, currentUserId, model.canManageServer) {
+            raftComputersRackLayout(
+                computers = model.computers,
+                model = toolbarModel,
+                groupBy = toolbar.groupBy,
+                usage = usageLoads,
+                labels = groupLabels,
+                userId = currentUserId,
+                seesMembers = model.canManageServer,
+            )
         }
     val rowsById = remember(model.rows) { model.rows.associateBy { it.id } }
     val computersById = remember(model.computers) { model.computers.associateBy { it.id } }
@@ -1187,7 +1211,7 @@ private fun RaftComputersRackBody(
     val offlineOpen = offlineChoice?.takeIf { it.first == offlineScope }?.second ?: layout.offlineOpenByDefault
     var folded by remember { mutableStateOf<Pair<String?, Set<String>>>(serverId to emptySet()) }
     val collapsedGroups = if (folded.first == serverId) folded.second else emptySet()
-    val grouped = toolbar.groupBy != ComputersRackGroupBy.None
+    val grouped = layout.showsGroupHeadings(toolbar.groupBy)
     val offlineTitle = stringResource(Res.string.settings_computers_rack_filter_status_offline)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val cardColumns = raftComputerCardColumns(maxWidth)
@@ -1245,6 +1269,8 @@ private fun RaftComputersRackBody(
                     nowMillis = nowMillis,
                     install = installOf(row),
                     labeledCellColumns = labeledCellColumns,
+                    members = members,
+                    currentUserId = currentUserId,
                 )
             }
 
@@ -1278,6 +1304,8 @@ private fun RaftComputersRackBody(
                     nowMillis = nowMillis,
                     onDelete = { onDeleteComputer(row.id) },
                     install = installOf(row),
+                    members = members,
+                    currentUserId = currentUserId,
                     modifier = modifier,
                 )
             }
@@ -1578,13 +1606,19 @@ private fun RaftComputerRackCard(
     nowMillis: Long = 0L,
     onDelete: () -> Unit = {},
     install: RaftComputerRackInstall? = null,
+    members: List<MemberProfile> = emptyList(),
+    currentUserId: String? = null,
 ) {
     RaftCard(modifier = modifier.testTag("rack-row-${row.id}"), onClick = onClick, inactive = !row.present) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             RaftComputerDeviceIcon(row, runtimeCatalog, nowMillis)
             Spacer(Modifier.size(RaftComputerCardTitleGap))
-            // The name and its badge stay together; the ⋯ (when offered) sits at the card's end.
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            // The name and its badges stay together; the ⋯ (when offered) sits at the card's end.
+            Row(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 RaftText(
                     row.name,
                     modifier = Modifier.weight(1f, fill = false),
@@ -1593,8 +1627,16 @@ private fun RaftComputerRackCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                RaftComputerAudience(
+                    computerId = row.id,
+                    isMemberOwnComputer = row.isMemberOwnComputer,
+                    allowedUserIds = row.allowedUserIds,
+                    creator = row.creator,
+                    creatorUserId = row.creatorUserId,
+                    members = members,
+                    viewerUserId = currentUserId,
+                )
                 if (row.diskLow) {
-                    Spacer(Modifier.size(8.dp))
                     RaftComputerDiskLowBadge(row.disk)
                 }
             }
@@ -1972,6 +2014,8 @@ private fun RaftComputerRackBlock(
     install: RaftComputerRackInstall? = null,
     /** The block's own runtimes, each named ([RaftComputerRackLabeledCells]), this many a line. */
     labeledCellColumns: Int,
+    members: List<MemberProfile> = emptyList(),
+    currentUserId: String? = null,
 ) {
     val colors = RaftTheme.colors
     val surface = if (row.present) colors.layerCard else colors.fillSubtle.compositeOver(colors.layerCard)
@@ -2006,6 +2050,16 @@ private fun RaftComputerRackBlock(
                         )
                         // The phone list has no header total: each block keeps its count.
                         RaftText(agents.size.toString(), style = RaftTheme.typography.monoMeta, color = hint, maxLines = 1)
+                        // After the count, so the faces' "+2" and the agents' number don't read as one.
+                        RaftComputerAudience(
+                            computerId = row.id,
+                            isMemberOwnComputer = row.isMemberOwnComputer,
+                            allowedUserIds = row.allowedUserIds,
+                            creator = row.creator,
+                            creatorUserId = row.creatorUserId,
+                            members = members,
+                            viewerUserId = currentUserId,
+                        )
                         if (row.diskLow) RaftComputerDiskLowBadge(row.disk)
                     }
                 },
@@ -3396,6 +3450,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         }
     val computerSnapshot = (model as? RaftComputerDetailModel.Content)?.snapshot?.computer
     val computerIsManaged = computerSnapshot?.isComputer == true
+    val computerIsMemberOwn = computerSnapshot?.isMemberOwnComputer == true
     val computerOwnerUserId = computerSnapshot?.ownerUserId?.trim()?.takeIf { it.isNotEmpty() }
     rememberComputerHandoverEffect(
         controller = handoverController,
@@ -3404,9 +3459,9 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         enabled = computerIsManaged,
         refreshTick = procJobsRefreshTick,
     )
-    // Private network access (slock #19057, #19081, #proj-apps:#169, #proj-apps:#173): read-only
-    // grants in force on this server and whether they apply to this Computer, re-read on Owner
-    // change, shown for managed Computers only (hidden when empty or for raw daemons).
+    // Private network access (slock #19057, #19081, #proj-apps:#169, #proj-apps:#173, #20326):
+    // read-only grants in force on this server and whether they apply to this Computer, re-read on
+    // Owner change, shown for non-member managed Computers only (no grant reaches a member's own).
     val privateNetworkGrantsRepository =
         remember(sharedStores, environment.storeScope) {
             NetworkComputerPrivateNetworkGrantsRepository(sharedStores.networkClient(environment.storeScope))
@@ -3420,7 +3475,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         serverId = procJobsServerId?.let(::ServerId),
         machineId = target.machineId,
         ownerUserId = computerOwnerUserId,
-        enabled = computerIsManaged,
+        enabled = computerIsManaged && !computerIsMemberOwn,
         refreshTick = procJobsRefreshTick,
     )
     val routeOwner by
@@ -3755,6 +3810,8 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         }
     }
     if (createAgentOwner != null && createAgentOpen) {
+        val viewerCanCreateAgentsByRole =
+            viewerServerRole?.trim()?.lowercase()?.let { it == "owner" || it == "admin" } == true
         RaftComputerCreateAgentDialog(
             owner = createAgentOwner,
             machineId = target.machineId,
@@ -3782,6 +3839,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
                         agentName.trim().takeIf { it.isNotEmpty() }?.let { build.raft.app.data.SeatRequestPurpose.AgentCreate(it) },
                 )
             },
+            canCreateAgentsByRole = viewerCanCreateAgentsByRole,
         )
     }
     // A new machine key with two-step verification on (RotateComputerKey): "Verify it's you".
@@ -4021,6 +4079,23 @@ private fun RaftComputerDetailBody(
     val bulkState = remember(machineId) { RaftComputerAgentsBulkState() }
     val bulkScope = rememberCoroutineScope()
     val bulkActions = bulkAgentActions?.takeIf { snapshot.canManageMachines }
+    val isOwnAgentOnComputer: (SettingsComputerAgentSnapshot) -> Boolean = { agent ->
+        isOwnComputerAgent(
+            creatorUserId = agent.creatorUserId ?: agent.memberProfile?.agentCreatorUserId,
+            assistantOwnerUserId = agent.assistantOwnerUserId ?: agent.memberProfile?.assistantOwnerUserId,
+            currentUserId = snapshot.currentUserId,
+        )
+    }
+    // Web MachineAgentList (slock #20326): whoever a member's own Computer is attached by may
+    // force-unbind selected agents owned by other people while the Computer keeps running.
+    val canUnbindOthers =
+        snapshot.computer.isMemberOwnComputer &&
+            snapshot.computer.attachedByCurrentUser &&
+            othersAgentsRepository != null &&
+            snapshot.agents.any { !isOwnAgentOnComputer(it) }
+    var forceUnbindOpen by remember(machineId) { mutableStateOf(false) }
+    var forceUnbindBusy by remember(machineId) { mutableStateOf(false) }
+    var forceUnbindFailure by remember(machineId) { mutableStateOf<RaftComputerDeleteFailure?>(null) }
     val bulk =
         bulkActions?.let { actions ->
             RaftComputerAgentsBulk(
@@ -4035,6 +4110,17 @@ private fun RaftComputerDetailBody(
                         bulkState.modelRequest = RaftComputerBulkModelRequest(partial.unfinished.keys.toList(), retry = partial)
                     }
                 },
+                canUnbindOthers = canUnbindOthers,
+                isOwnAgent = isOwnAgentOnComputer,
+                onOpenForceUnbind =
+                    if (canUnbindOthers) {
+                        {
+                            forceUnbindFailure = null
+                            forceUnbindOpen = true
+                        }
+                    } else {
+                        null
+                    },
             )
         }
     // Agents that left this computer leave the selection (web's stale-id cleanup).
@@ -4061,7 +4147,15 @@ private fun RaftComputerDetailBody(
     RaftBackHandler(enabled = bulkSelecting, label = "computer_agents_select") { bulkState.clearSelection() }
     val showResourcesSection = raftComputerDetailShowsResourcesSection(computer)
     LazyColumn(Modifier.fillMaxSize().raftSafeAreaHorizontalPadding()) {
-        item(key = "header") { RaftComputerDetailHeader(computer, model.sameMachinePeerNames, onOpenMigrationLog) }
+        item(key = "header") {
+            RaftComputerDetailHeader(
+                computer = computer,
+                sameMachinePeerNames = model.sameMachinePeerNames,
+                onOpenMigrationLog = onOpenMigrationLog,
+                members = ownerMembers,
+                currentUserId = snapshot.currentUserId,
+            )
+        }
         item(key = "version-notice") { RaftComputerVersionNotice(controls) }
         if (computer.diskLow) {
             computer.disk?.let { disk ->
@@ -4362,18 +4456,25 @@ private fun RaftComputerDetailBody(
                 )
             }
         }
-        if (shouldShowComputerPrivateNetworkSection(snapshot.computer.isComputer, privateNetworkGrants)) {
+        if (
+            shouldShowComputerPrivateNetworkSection(
+                isComputer = snapshot.computer.isComputer,
+                grants = privateNetworkGrants,
+                isMemberOwnComputer = snapshot.computer.isMemberOwnComputer,
+            )
+        ) {
             item(key = "private-network") {
                 RaftComputerPrivateNetworkSection(grants = privateNetworkGrants)
             }
         }
         item(key = "connection") { RaftComputerConnectionSection(controls) }
         item(key = "agents") {
+            val canCreateHere = snapshot.computer.canCreateAgents ?: snapshot.canManageMachines
             RaftComputerAgentsSection(
                 snapshot,
                 agentLive,
                 onOpenAgent,
-                onCreateAgent = onCreateAgent?.takeIf { snapshot.canManageMachines },
+                onCreateAgent = onCreateAgent?.takeIf { canCreateHere },
                 bulk = bulk,
                 canStopProcJobs = model.canControl && snapshot.computer.online && onStopProcJob != null,
                 procJobsByAgent = procJobsByAgent,
@@ -4481,6 +4582,89 @@ private fun RaftComputerDetailBody(
                             computerVersion = snapshot.computer.computerVersion,
                             daemonVersion = snapshot.computer.daemonVersion,
                         ),
+                )
+            }
+        }
+        if (forceUnbindOpen && othersAgentsRepository != null) {
+            val ownerMembersById = remember(ownerMembers) { ownerMembers.associateBy { it.id.value.trim() } }
+            val unbindTargets =
+                remember(snapshot.agents, bulkState.selected, ownerMembersById, snapshot.currentUserId) {
+                    snapshot.agents
+                        .filter { it.id in bulkState.selected && !isOwnAgentOnComputer(it) }
+                        .map { agent ->
+                            val ownerId = (agent.creatorUserId ?: agent.memberProfile?.agentCreatorUserId)?.trim()?.takeIf { it.isNotEmpty() }
+                            val ownerProfile = ownerId?.let(ownerMembersById::get)
+                            val ownerName =
+                                ownerProfile?.let { it.displayName.trim().ifBlank { it.handle.trim() } }?.takeIf { it.isNotEmpty() }
+                                    ?: agent.ownerLabel?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: ownerId
+                            ComputerOthersAgent(
+                                id = agent.id,
+                                name = agent.name,
+                                owner = ownerId?.let { ComputerAgentOwner(id = it, name = ownerName ?: it) },
+                                ownerNotifiedAt = null,
+                                ownerNextNotifyAt = null,
+                                personalAssistant =
+                                    !agent.assistantOwnerUserId.isNullOrBlank() ||
+                                        !agent.memberProfile?.assistantOwnerUserId.isNullOrBlank(),
+                            )
+                        }
+                }
+            if (unbindTargets.isEmpty()) {
+                LaunchedEffect(Unit) { forceUnbindOpen = false }
+            } else {
+                ForceUnbindAgentsDialog(
+                    computerName = computer.name,
+                    agents = unbindTargets,
+                    busy = forceUnbindBusy,
+                    failure = forceUnbindFailure,
+                    confirmLabel = stringResource(Res.string.settings_computers_force_unbind_action),
+                    onConfirm = {
+                        val targetServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId) ?: return@ForceUnbindAgentsDialog
+                        if (forceUnbindBusy) return@ForceUnbindAgentsDialog
+                        forceUnbindBusy = true
+                        forceUnbindFailure = null
+                        bulkScope.launch {
+                            val result =
+                                othersAgentsRepository.unbindOthersAgents(
+                                    serverId = targetServerId,
+                                    machineId = machineId,
+                                    agentIds = unbindTargets.map { it.id },
+                                )
+                            forceUnbindBusy = false
+                            when (result) {
+                                is DataResult.Content -> {
+                                    forceUnbindOpen = false
+                                    bulkState.clearSelection()
+                                    onBulkAgentsChanged()
+                                }
+                                is DataResult.Error -> {
+                                    forceUnbindFailure =
+                                        RaftComputerDeleteFailure.Server(
+                                            message = result.error.serverMessage,
+                                            serverCode = result.error.serverCode,
+                                            httpStatus = null,
+                                            traceId = result.error.traceId,
+                                        )
+                                }
+                                else -> {
+                                    forceUnbindFailure =
+                                        RaftComputerDeleteFailure.Server(
+                                            message = null,
+                                            serverCode = null,
+                                            httpStatus = null,
+                                            traceId = null,
+                                        )
+                                }
+                            }
+                        }
+                    },
+                    onBack = {
+                        if (!forceUnbindBusy) {
+                            forceUnbindOpen = false
+                            forceUnbindFailure = null
+                        }
+                    },
                 )
             }
         }
@@ -4833,6 +5017,8 @@ private fun RaftComputerDetailHeader(
     computer: RaftComputerRowModel,
     sameMachinePeerNames: List<String>,
     onOpenMigrationLog: (() -> Unit)?,
+    members: List<MemberProfile> = emptyList(),
+    currentUserId: String? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
@@ -4851,6 +5037,15 @@ private fun RaftComputerDetailHeader(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 RaftComputerStatus(computer)
+                RaftComputerAudience(
+                    computerId = computer.id,
+                    isMemberOwnComputer = computer.isMemberOwnComputer,
+                    allowedUserIds = computer.allowedUserIds,
+                    creator = computer.creator,
+                    creatorUserId = computer.creatorUserId,
+                    members = members,
+                    viewerUserId = currentUserId,
+                )
                 RaftComputerUpdateBadge(computer)
             }
             val meta = listOfNotNull(raftComputerVersionLine(computer), computer.hostDetail).joinToString(" · ")

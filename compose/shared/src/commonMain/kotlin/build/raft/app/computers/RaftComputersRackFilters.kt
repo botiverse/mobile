@@ -16,6 +16,7 @@ import build.raft.app.data.RuntimeAccountUsageWindowStatus
 import build.raft.app.data.SettingsComputerSizeStatusSnapshot
 import build.raft.app.data.SettingsComputerSnapshot
 import build.raft.app.data.isMyComputer
+import build.raft.app.data.isOwnMemberComputer
 import build.raft.app.data.raftMineFirst
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.key
@@ -506,8 +507,65 @@ internal fun raftRackNamePrefixGroups(names: List<String>): List<RaftRackNamePre
     return assigned.map { key -> key?.let { RaftRackNamePrefix(it, titles.getValue(it)) } }
 }
 
-/** The screen's words for the fallback groups (`machine.rack.group.personal` / `.other`). */
-internal data class RaftRackGroupLabels(val personal: String, val other: String)
+/** The screen's words for the Whose and fallback groups (`machine.rack.group.*`). */
+internal data class RaftRackGroupLabels(
+    val personal: String,
+    val other: String,
+    val mine: String = "Mine",
+    val shared: String = "Shared",
+    val members: String = "Members'",
+)
+
+/** Web `RackWhose` (slock #20326): whose a computer is, in the groups' order. */
+internal enum class RaftRackWhose(val key: String) {
+    Mine("whose:mine"),
+    Shared("whose:shared"),
+    Members("whose:members"),
+}
+
+/**
+ * Web `rackWhose` (`computersRackFilter.ts`, slock #20326): the viewer's own; the rest are shared,
+ * except Computers members added (`placementEditor == "attacher"`) stand apart under Members' for
+ * an owner or admin (`seesMembers`), who sees them all.
+ */
+internal fun raftRackWhose(
+    computer: SettingsComputerSnapshot,
+    userId: String?,
+    seesMembers: Boolean,
+): RaftRackWhose {
+    if (!computer.isMemberOwnComputer) {
+        return if (computer.isMyComputer(userId)) RaftRackWhose.Mine else RaftRackWhose.Shared
+    }
+    if (computer.isOwnMemberComputer(userId)) return RaftRackWhose.Mine
+    return if (seesMembers) RaftRackWhose.Members else RaftRackWhose.Shared
+}
+
+/**
+ * Web `groupRackMachinesByWhose` (`computersRackFilter.ts`, slock #20326): [computers] (already
+ * sorted) by whose they are — Mine, Shared, Members' — whatever the sort; an empty group is left out.
+ */
+internal fun raftGroupRackComputersByWhose(
+    computers: List<SettingsComputerSnapshot>,
+    labels: RaftRackGroupLabels,
+    userId: String?,
+    seesMembers: Boolean,
+): List<RaftRackGroup> =
+    RaftRackWhose.entries
+        .map { whose ->
+            val title =
+                when (whose) {
+                    RaftRackWhose.Mine -> labels.mine
+                    RaftRackWhose.Shared -> labels.shared
+                    RaftRackWhose.Members -> labels.members
+                }
+            RaftRackGroup(
+                key = whose.key,
+                title = title,
+                fallback = false,
+                computers = computers.filter { raftRackWhose(it, userId, seesMembers) == whose },
+            )
+        }
+        .filter { it.computers.isNotEmpty() }
 
 /** Web `RackGroup`: [fallback] groups (Personal computers, Other) always come last; [key] is stable. */
 internal data class RaftRackGroup(
@@ -528,7 +586,9 @@ internal fun raftGroupRackComputers(
     labels: RaftRackGroupLabels,
     rank: ((SettingsComputerSnapshot) -> Int?)?,
 ): List<RaftRackGroup> {
-    if (groupBy == ComputersRackGroupBy.None) return listOf(RaftRackGroup("all", "", fallback = false, computers = computers))
+    if (groupBy == ComputersRackGroupBy.None || groupBy == ComputersRackGroupBy.Whose) {
+        return listOf(RaftRackGroup("all", "", fallback = false, computers = computers))
+    }
     val prefixes = if (groupBy == ComputersRackGroupBy.Prefix) raftRackNamePrefixGroups(computers.map { it.name }) else null
 
     class Building(val key: String, val title: String, val fallback: Boolean) {
@@ -596,6 +656,13 @@ internal data class RaftComputersRackLayout(
 
     /** The Offline section opens by default (artin 2026-11-13, #proj-mobile:0095da7c; web follows). */
     val offlineOpenByDefault: Boolean get() = true
+
+    /**
+     * Web `ComputersRackList` `grouped` (slock #20326): under "Whose computer", one group alone
+     * has nothing to tell apart so the list goes without its heading.
+     */
+    fun showsGroupHeadings(groupBy: ComputersRackGroupBy): Boolean =
+        if (groupBy == ComputersRackGroupBy.Whose) groups.size > 1 else groupBy != ComputersRackGroupBy.None
 }
 
 /**
@@ -612,6 +679,7 @@ internal fun raftComputersRackLayout(
     usage: RaftRackUsageLoads,
     labels: RaftRackGroupLabels,
     userId: String?,
+    seesMembers: Boolean = false,
 ): RaftComputersRackLayout {
     val filtered = raftFilterRackComputers(computers, model.filters)
     val sort = model.sort
@@ -625,7 +693,12 @@ internal fun raftComputersRackLayout(
     // An updating or planned-restarting Computer stays in place (raft-design patterns/status.md).
     val online = if (offlineSection) sorted.filter { it.online || it.raftComputerUpdating() || it.raftComputerRestarting() } else sorted
     val offline = if (offlineSection) sorted.filter { !it.online && !it.raftComputerUpdating() && !it.raftComputerRestarting() } else emptyList()
-    val groups = raftGroupRackComputers(online, groupBy, labels, raftRackGroupRank(online, sort, usage, userId))
+    val groups =
+        if (groupBy == ComputersRackGroupBy.Whose) {
+            raftGroupRackComputersByWhose(online, labels, userId, seesMembers)
+        } else {
+            raftGroupRackComputers(online, groupBy, labels, raftRackGroupRank(online, sort, usage, userId))
+        }
     return RaftComputersRackLayout(groups, offline)
 }
 

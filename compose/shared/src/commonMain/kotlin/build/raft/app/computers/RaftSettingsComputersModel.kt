@@ -113,6 +113,14 @@ internal data class RaftComputerRowModel(
     val owner: RaftComputerCreatorModel? = null,
     /** True while a placement list limits this Computer (`allowedUserIds != null`, including `[]`, slock #20374). */
     val hasAllowedUsersList: Boolean = false,
+    /** Member-added Computer (`placementEditor == "attacher"`, slock #20326), for `RaftComputerAudience`. */
+    val isMemberOwnComputer: Boolean = false,
+    /** Placement allowlist user ids (`allowedUserIds`), for `RaftComputerAudience`. */
+    val allowedUserIds: List<String>? = null,
+    /** Live attacher summary (`creator`), for `RaftComputerAudience`. */
+    val creator: SettingsComputerCreatorSnapshot? = null,
+    /** Machine registrant user id (`machines.userId`), fallback attacher for `RaftComputerAudience`. */
+    val creatorUserId: String? = null,
     /** The machine logins that hold agents and need a step (server `attention`, slock #14602): the usage cells' "Verify" / "Sign in". */
     val loginSteps: List<ComputerLoginStep> = emptyList(),
     /** True when all Computers of this machine were revoked (server `revocation != null && !isComputer`, slock #16468). */
@@ -279,6 +287,8 @@ internal sealed interface RaftComputersListModel {
         val rows: List<RaftComputerRowModel>,
         val onlineCount: Int,
         val canAddComputer: Boolean,
+        /** True when the viewer's server role manages machines (`owner` / `admin`; web `seesMembers`). */
+        val canManageServer: Boolean = false,
         /** The rows' machines, for each card's next step ([raftComputerRackAction]). */
         val computers: List<SettingsComputerSnapshot> = emptyList(),
         /** For an offline card's restart command; null while the session has no server slug. */
@@ -316,6 +326,7 @@ internal fun raftComputersListModel(
                     rows = rows,
                     onlineCount = rows.count { it.online },
                     canAddComputer = snapshot.canAddComputer,
+                    canManageServer = snapshot.canManageServer,
                     computers = snapshot.computers,
                     commandContext = snapshot.commandContext,
                 )
@@ -420,6 +431,10 @@ internal fun SettingsComputerSnapshot.toRaftComputerRow(nowMillis: Long? = null)
         canViewRuntimeUsage = canViewRuntimeUsage,
         owner = raftComputerOwner(this),
         hasAllowedUsersList = hasAllowedUsersList,
+        isMemberOwnComputer = isMemberOwnComputer,
+        allowedUserIds = allowedUserIds,
+        creator = creator,
+        creatorUserId = creatorUserId,
         updating = updating,
         restarting = restarting,
         loginSteps = loginSteps,
@@ -896,7 +911,10 @@ internal fun raftComputerCardMenu(
     if (!computer.canManage) return null
     val restarting = restart?.takeIf { it.machineId == computer.id }?.done == false
     val canRestart = computer.isComputer && computer.online && upgrade.card !is RaftComputerCardState.Upgrading && !restarting
-    return RaftComputerCardMenu(createAgent = createAgentAvailable && computer.online, restart = canRestart).takeUnless { it.isEmpty }
+    return RaftComputerCardMenu(
+        createAgent = createAgentAvailable && computer.online && computer.canCreateAgents != false,
+        restart = canRestart,
+    ).takeUnless { it.isEmpty }
 }
 
 /** One agent on a computer card: its avatar opens its profile. */

@@ -25,6 +25,44 @@ import build.raft.app.RaftCoreInternalApi
 
 @RaftCoreInternalApi fun SettingsComputerSnapshot.isMyComputer(userId: String?): Boolean = raftIsMyComputer(attachedByCurrentUser, ownerUserId, userId)
 
+/**
+ * Web `isOwnMemberComputer` (slock #20326, `sidebarMachineOrder.ts`): a Computer a member added
+ * (`placementEditor == "attacher"`) that is this viewer's — attached by them now, or, with its key
+ * revoked and nobody attached (`!hasCreator`), theirs by its row (`creatorUserId == userId`).
+ * Whoever Raft records as its owner has no say there, so `ownerUserId` is not checked.
+ */
+@RaftCoreInternalApi fun raftIsOwnMemberComputer(
+    placementEditor: String?,
+    attachedByCurrentUser: Boolean,
+    hasCreator: Boolean,
+    creatorUserId: String?,
+    userId: String?,
+): Boolean {
+    if (placementEditor != "attacher") return false
+    if (attachedByCurrentUser) return true
+    if (hasCreator) return false
+    val me = userId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return creatorUserId?.trim() == me
+}
+
+@RaftCoreInternalApi fun ComputerSummary.isOwnMemberComputer(userId: String?): Boolean =
+    raftIsOwnMemberComputer(
+        placementEditor = placementEditor,
+        attachedByCurrentUser = attachedByCurrentUser,
+        hasCreator = creator != null,
+        creatorUserId = creatorUserId,
+        userId = userId,
+    )
+
+@RaftCoreInternalApi fun SettingsComputerSnapshot.isOwnMemberComputer(userId: String?): Boolean =
+    raftIsOwnMemberComputer(
+        placementEditor = placementEditor,
+        attachedByCurrentUser = attachedByCurrentUser,
+        hasCreator = creator != null,
+        creatorUserId = creatorUserId,
+        userId = userId,
+    )
+
 /** Web `orderSidebarMachineIds` (no pin): [mine] first, then the rest, both in the order given (stable). */
 @RaftCoreInternalApi fun <T> List<T>.raftMineFirst(mine: (T) -> Boolean): List<T> {
     val (own, rest) = partition(mine)

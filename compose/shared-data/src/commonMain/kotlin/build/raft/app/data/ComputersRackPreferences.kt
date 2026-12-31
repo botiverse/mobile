@@ -17,16 +17,18 @@ import kotlinx.serialization.json.put
  * `RaftComputersRackToolbarStore`).
  */
 
-/** Web `ComputersRackGroupBy`, in the menu's order (`COMPUTERS_RACK_GROUP_BYS`: none, prefix, provider). */
+/** Web `ComputersRackGroupBy`, in the menu's order (`COMPUTERS_RACK_GROUP_BYS`: whose, none, prefix, provider). */
 @RaftCoreInternalApi enum class ComputersRackGroupBy(val storageKey: String) {
+    Whose("whose"),
     None("none"),
     Prefix("prefix"),
     Provider("provider");
 
     companion object {
-        val Default: ComputersRackGroupBy = None
+        /** Web `DEFAULT_COMPUTERS_RACK_GROUP_BY` (slock #20326): whose computer, until the person picks another. */
+        val Default: ComputersRackGroupBy = Whose
 
-        /** Web `readStoredGroup`: one of the choices, else no grouping. */
+        /** Web `readStoredGroup`: one of the choices, else [Default]. */
         fun fromStorageKey(value: String?): ComputersRackGroupBy = entries.firstOrNull { it.storageKey == value } ?: Default
     }
 }

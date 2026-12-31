@@ -1877,6 +1877,7 @@ class RealSettingsRepository(
                 computers = computers,
                 canAddComputer = effectiveCanAddComputer,
                 serverCanAddComputer = summary.canAddComputer,
+                canManageServer = canManageServer,
                 addComputerUnavailableReason = if (effectiveCanAddComputer) null else "server_admin_required",
                 latestDaemonVersion = summary.latestDaemonVersion,
                 latestComputerVersion = summary.latestComputerVersion

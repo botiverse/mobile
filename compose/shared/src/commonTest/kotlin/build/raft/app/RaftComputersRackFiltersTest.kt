@@ -148,9 +148,13 @@ class RaftComputersRackFiltersTest {
 
     @Test
     fun groupOptionsAndTheToolbarFleetsGroups() {
-        assertEquals(listOf(ComputersRackGroupBy.None, ComputersRackGroupBy.Prefix, ComputersRackGroupBy.Provider), ComputersRackGroupBy.entries)
+        assertEquals(
+            listOf(ComputersRackGroupBy.Whose, ComputersRackGroupBy.None, ComputersRackGroupBy.Prefix, ComputersRackGroupBy.Provider),
+            ComputersRackGroupBy.entries,
+        )
         val cases =
             mapOf(
+                ComputersRackGroupBy.Whose to listOf("whose:shared"),
                 ComputersRackGroupBy.None to listOf("all"),
                 ComputersRackGroupBy.Prefix to listOf("prefix:hetzner-ax42", "fallback:prefix"),
                 ComputersRackGroupBy.Provider to listOf("provider:aws", "provider:hetzner", "fallback:provider"),
@@ -321,8 +325,10 @@ class RaftComputersRackFiltersTest {
                 Triple(RaftComputersRackToolbarState(), "user-2", listOf("zulu", "mike", "lima", "yankee", "xray")),
                 // Signed out: only the attach flag counts, never a Public Computer's null owner.
                 Triple(RaftComputersRackToolbarState(), null, listOf("mike", "zulu", "yankee", "xray", "lima")),
-                // A sort someone chose is followed, mine or not.
-                Triple(RaftComputersRackToolbarState(storedSort = nameAToZ), "user-1", listOf("lima", "mike", "xray", "yankee", "zulu")),
+                // A sort someone chose is followed, mine or not, when ungrouped.
+                Triple(RaftComputersRackToolbarState(groupBy = ComputersRackGroupBy.None, storedSort = nameAToZ), "user-1", listOf("lima", "mike", "xray", "yankee", "zulu")),
+                // Under the default Whose grouping, Mine stays ahead of Shared even under Name A-Z.
+                Triple(RaftComputersRackToolbarState(storedSort = nameAToZ), "user-1", listOf("mike", "yankee", "lima", "xray", "zulu")),
             )
         cases.forEach { (state, userId, expected) ->
             assertEquals(expected, rows(layout(mixed, state, emptyMap(), userId)), "${state.storedSort} as $userId")
@@ -420,7 +426,7 @@ class RaftComputersRackFiltersTest {
     fun groupSortAndViewAreKeptOnThisDeviceAndComeBackOnTheNextVisit() {
         val backing = InMemoryRaftKeyValueStore()
         val first = RaftComputersRackToolbarStore(KeyValueComputersRackPreferenceRepository(backing))
-        assertEquals(RaftComputersRackToolbarState(), first.state.value, "defaults: no grouping, no sort (Mine first), cards")
+        assertEquals(RaftComputersRackToolbarState(), first.state.value, "defaults: whose grouping, no sort (Mine first), cards")
         first.setGroupBy(ComputersRackGroupBy.Provider)
         first.setSort(ComputersRackSort(ComputersRackSortKey.Disk, Asc))
         first.setView(ComputersRackView.List)

@@ -827,9 +827,12 @@ internal fun SharedCreateAgentDialog(
     val computerRefusalOf: (SharedCreateAgentMachineOption) -> String? = { machine ->
         if (machine.canPlaceAgents) {
             null
+        } else if (machine.isMemberOwnComputer && machine.creatorName.isNullOrBlank()) {
+            // Web useComputerRefusals (slock #20326): a member's Computer with no attacher names no admin.
+            placementRefusalCopy.refusesYou
         } else {
             formatPlacementRefusalText(
-                self = canAddSelfToComputerList,
+                self = canAddSelfToComputerList && !machine.isMemberOwnComputer,
                 who = machine.creatorName,
                 copy = placementRefusalCopy,
             )
@@ -837,11 +840,12 @@ internal fun SharedCreateAgentDialog(
     }
     val refusedEverywhere =
         if (machines.isNotEmpty() && machines.all { !it.canPlaceAgents }) {
+            val membersOnly = machines.all { it.isMemberOwnComputer }
             stringResource(
-                if (canAddSelfToComputerList) {
-                    Res.string.agent_create_on_no_list_self
-                } else {
-                    Res.string.agent_create_on_no_list_other
+                when {
+                    membersOnly -> Res.string.agent_create_on_no_list_nobody
+                    canAddSelfToComputerList -> Res.string.agent_create_on_no_list_self
+                    else -> Res.string.agent_create_on_no_list_other
                 }
             )
         } else {

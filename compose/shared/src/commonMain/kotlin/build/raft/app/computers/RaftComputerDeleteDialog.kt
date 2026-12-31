@@ -122,7 +122,7 @@ private sealed interface RaftComputerDeletePhase {
     data class Force(val agents: List<ComputerOthersAgent>) : RaftComputerDeletePhase
 }
 
-private sealed interface RaftComputerDeleteFailure {
+internal sealed interface RaftComputerDeleteFailure {
     data class Server(
         val message: String?,
         val serverCode: String?,
@@ -620,13 +620,14 @@ internal fun OthersAgentsOnComputerDialog(
 }
 
 @Composable
-private fun ForceUnbindAgentsDialog(
+internal fun ForceUnbindAgentsDialog(
     computerName: String,
     agents: List<ComputerOthersAgent>,
     busy: Boolean,
     failure: RaftComputerDeleteFailure?,
     onConfirm: () -> Unit,
     onBack: () -> Unit,
+    confirmLabel: String? = null,
 ) {
     val listLabel = stringResource(Res.string.settings_computers_force_unbind_list_label)
     val title =
@@ -650,7 +651,7 @@ private fun ForceUnbindAgentsDialog(
                 enabled = !busy,
             )
             RaftButton(
-                text = stringResource(Res.string.settings_computers_others_agents_force_unbind_and_delete),
+                text = confirmLabel ?: stringResource(Res.string.settings_computers_others_agents_force_unbind_and_delete),
                 onClick = onConfirm,
                 variant = RaftButtonVariant.Danger,
                 size = RaftButtonSize.Lg,

@@ -770,7 +770,16 @@ private fun ThreadMembersPageScreen() {
     }
     var createAgentName by remember(routeOwner) { mutableStateOf<String?>(null) }
     var createAgentMode by remember(routeOwner) { mutableStateOf(MembersCreateAgentMode.Managed) }
-    var canCreateAgents by remember(routeOwner) { mutableStateOf(false) }
+    var canCreateAgentsByRole by remember(routeOwner) { mutableStateOf(false) }
+    val computersStore = remember(sharedStores, storeScope) { sharedStores.computersStore(storeScope) }
+    val computersPicker by remember(computersStore, routeOwner) {
+        computersStore.computerPickerSliceFlow(routeOwner.serverId)
+    }.collectAsState(build.raft.app.data.SharedComputersPickerSlice())
+    val canCreateAgents =
+        build.raft.app.canCreateAgentsOnServer(
+            canCreateAgentsByRole = canCreateAgentsByRole,
+            machines = computersPicker.machines,
+        )
     var serverPlan by remember(routeOwner) { mutableStateOf<String?>(null) }
     // External invites (web ChannelMembers): the viewer's role, email, and this server's name.
     var viewerServerRole by remember(routeOwner) { mutableStateOf<String?>(null) }
@@ -783,7 +792,7 @@ private fun ThreadMembersPageScreen() {
     // external channel's `jointServers[].serverAvatarUrl`.
     var viewerServerLogoPairs by remember(routeOwner) { mutableStateOf<List<Pair<String, String?>>>(emptyList()) }
     LaunchedEffect(liveOwner, routeOwner, guestServersRevision) {
-        canCreateAgents = false
+        canCreateAgentsByRole = false
         viewerServerRole = null
         viewerEmail = null
         memberConnectAccount = null
@@ -792,7 +801,15 @@ private fun ThreadMembersPageScreen() {
             viewerServerLogoPairs = session?.servers.orEmpty().map { it.id to it.avatarUrl }
             val stored = session?.servers?.firstOrNull { it.id == routeOwner.serverId }
             val server = stored?.toServerSummary()
-            canCreateAgents = threadAddMemberCanCreateAgents(server?.permissions)
+            canCreateAgentsByRole = threadAddMemberCanCreateAgents(server?.permissions)
+            if (!canCreateAgentsByRole && routeOwner.serverId.isNotBlank()) {
+                computersStore.dispatch(
+                    build.raft.app.data.SharedComputersIntent.EnsureComputerPicker(
+                        serverId = routeOwner.serverId,
+                        priority = DataRequestPriority.Background,
+                    )
+                )
+            }
             serverPlan = server?.plan
             viewerServerRole = stored?.role
             viewerServerName = stored?.name.orEmpty()
@@ -1330,6 +1347,7 @@ private fun ThreadMembersPageScreen() {
             onOpenMember = ::openMember, onRemoveMember = ::requestRemoveMember,
             roleChange = roleChange, onRoleAction = ::requestRoleAction,
             canCreateAgents = canCreateAgents,
+            allowExternalAgent = canCreateAgentsByRole,
             localServerId = route.serverId.value,
             channelName = channelName,
             // Web jointMemberGroups (#12853): a joint channel's roster as "Members of {server}" / "Other servers".
@@ -1493,7 +1511,7 @@ private fun ThreadMembersPageScreen() {
             ChannelMembersCreateAgentDialog(
                 owner = routeOwner, channelId = route.channelId, initialName = initialName, mode = createAgentMode,
                 channelName = channelName,
-                authority = authorityGateway, computersStore = sharedStores.computersStore(storeScope),
+                authority = authorityGateway, computersStore = computersStore,
                 formStore = sharedStores.createAgentFormStore(storeScope), membersStore = serverMembersStore,
                 onDismiss = { createAgentName = null; refreshMembers() },
                 onJoined = { createAgentName = null; addDialogVisible = false; refreshMembers() },
@@ -1516,6 +1534,7 @@ private fun ThreadMembersPageScreen() {
                             agentName.trim().takeIf { it.isNotEmpty() }?.let { build.raft.app.data.SeatRequestPurpose.AgentCreate(it) },
                     )
                 },
+                canCreateAgentsByRole = canCreateAgentsByRole,
             )
         }
         roleChange.protectedDemoteName?.let { name ->
@@ -1836,6 +1855,7 @@ internal fun ThreadMembersPageContent(
     onRemoveMember: (RaftThreadMemberItem) -> Unit,
     onSubmit: (List<RaftThreadMemberItem>) -> Unit,
     canCreateAgents: Boolean = false,
+    allowExternalAgent: Boolean = true,
     onCreateAgent: (String, MembersCreateAgentMode) -> Unit = { _, _ -> },
     localServerId: String? = null,
     channelName: String = "",
@@ -1939,7 +1959,9 @@ internal fun ThreadMembersPageContent(
                 addMemberErrorTraceId = addMemberErrorTraceId,
                 bottomSafeArea = bottomSafeArea,
                 onSubmitBatch = onSubmit,
-                canCreateAgents = canCreateAgents, onCreateAgent = onCreateAgent,
+                canCreateAgents = canCreateAgents,
+                allowExternalAgent = allowExternalAgent,
+                onCreateAgent = onCreateAgent,
                 externalInviteEntry =
                     externalInvites?.takeIf { it.access }?.let { section ->
                         {

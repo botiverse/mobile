@@ -84,6 +84,7 @@ import build.raft.app.RaftAdaptivePaneLayout
 import build.raft.app.RaftAdaptivePaneState
 import build.raft.app.RaftExternalAgentCreateHost
 import build.raft.app.SharedCreateAgentDialogSubmit
+import build.raft.app.canCreateAgentsOnServer
 
 private const val MEMBERS_PAGE_DATA_EVENT = "slockPageData"
 
@@ -751,6 +752,23 @@ internal fun MembersPageContent(
         createdAgentReceipt.land(landing)
     }
 
+    LaunchedEffect(computersStore, serverId, payload.canCreateAgents) {
+        // Web useCanCreateAgents (slock #20326): non-admin members learn from the machine list
+        // whether they may create agents on any Computer here.
+        if (serverId.isNotBlank() && !payload.canCreateAgents) {
+            computersStore.dispatch(
+                SharedComputersIntent.EnsureComputerPicker(
+                    serverId = serverId,
+                    priority = DataRequestPriority.Background,
+                )
+            )
+        }
+    }
+    val effectiveCanCreateAgents =
+        canCreateAgentsOnServer(
+            canCreateAgentsByRole = payload.canCreateAgents,
+            machines = computersSlice.machines,
+        )
     val membersRuntimeUsageAccess = rememberShellRuntimeAccountUsageAccess()
     CompositionLocalProvider(LocalMembersRuntimeAccountUsageAccess provides membersRuntimeUsageAccess) {
         MembersRouteContent(
@@ -792,7 +810,8 @@ internal fun MembersPageContent(
         ),
         agentStatusResolver = agentStatusResolver,
         memberAvatarResolver = memberAvatarResolver,
-        canCreateAgents = payload.canCreateAgents,
+        canCreateAgents = effectiveCanCreateAgents,
+        canCreateAgentsOnComputersOnly = !payload.canCreateAgents,
         createAgent = MembersCreateAgentInputs(
             createAgentSubmit = createAgentSubmit,
             createExternalAgent = createExternalAgentHost,
