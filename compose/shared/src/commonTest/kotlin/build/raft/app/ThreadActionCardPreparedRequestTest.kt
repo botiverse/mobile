@@ -16,6 +16,7 @@ import build.raft.app.data.toMessageMetadata
 import build.raft.app.data.toThreadActionCard
 import build.raft.app.thread.RaftActionCardStatus
 import build.raft.app.thread.ThreadActionCardSpecPress
+import build.raft.app.thread.actionCardExpiredLine
 import build.raft.app.thread.actionCardSpecStatus
 import build.raft.app.thread.actionCardSpecToRender
 import build.raft.app.thread.icon
@@ -36,7 +37,11 @@ class ThreadActionCardPreparedRequestTest {
     private val deciderId = "8C1D3E5F-0A2B-4C6D-8E9F-0123456789AB"
     private val otherUserId = "11111111-2222-4333-8444-555555555555"
 
-    private fun wireCard(state: String = "prepared", includeLinkButton: Boolean = false): ThreadActionCard {
+    private fun wireCard(
+        state: String = "prepared",
+        includeLinkButton: Boolean = false,
+        resultJson: String? = null,
+    ): ThreadActionCard {
         val actionsChildren = if (includeLinkButton) """["decide","inspect"]""" else """["decide"]"""
         val linkElement =
             if (includeLinkButton) {
@@ -44,13 +49,14 @@ class ThreadActionCardPreparedRequestTest {
             } else {
                 ""
             }
+        val wireResultField = resultJson?.let { """, "result": $it""" }.orEmpty()
         val payload =
             """
             {
               "kind": "action-card",
               "state": "$state",
               "expiresAt": "2026-12-26T00:00:00.000Z",
-              "requesterAgentId": "agent-1",
+              "requesterAgentId": "agent-1"$wireResultField,
               "action": {
                 "type": "request:prepare",
                 "addressee": { "kind": "user", "userId": "$deciderId", "handle": "Alice" }
@@ -190,8 +196,87 @@ class ThreadActionCardPreparedRequestTest {
         val expired = wireCard(state = "expired")
         assertTrue(expired.isExpired)
         assertFalse(expired.isDeclined)
+        assertFalse(expired.isUnrunnablePreparedRequest)
         assertTrue(expired.hasEnded)
         assertTrue(expired.isTerminalState)
         assertEquals(RaftActionCardStatus.Expired, expired.actionCardSpecStatus())
+    }
+
+    @Test
+    fun unrunnablePreparedRequestCardShowsClosedStatusAndOmitsExpiredLine() {
+        val archived =
+            wireCard(
+                state = "expired",
+                resultJson = """{"kind":"prepared-request","outcome":"changed_since_prepared","note":"agent_archived"}""",
+            )
+        assertTrue(archived.isExpired)
+        assertFalse(archived.isClosed)
+        assertFalse(archived.isDeclined)
+        assertTrue(archived.isUnrunnablePreparedRequest)
+        assertEquals("agent_archived", archived.resultNote)
+        assertTrue(archived.hasEnded)
+        assertTrue(archived.isTerminalState)
+        assertEquals(RaftActionCardStatus.Closed, archived.actionCardSpecStatus())
+        assertNull(archived.actionCardExpiredLine(viewerUserId = deciderId, requesterName = null) { "12-26 00:00" })
+
+        val roundTrip = assertNotNull(actionCardFromMessageMetadata(archived.toMessageMetadata()))
+        assertEquals(archived, roundTrip)
+        assertTrue(roundTrip.isUnrunnablePreparedRequest)
+        assertEquals(RaftActionCardStatus.Closed, roundTrip.actionCardSpecStatus())
+
+        val nameTaken =
+            wireCard(
+                state = "expired",
+                resultJson = """{"kind":"prepared-request","outcome":"changed_since_prepared","note":"agent_name_taken"}""",
+            )
+        assertTrue(nameTaken.isUnrunnablePreparedRequest)
+        assertEquals(RaftActionCardStatus.Closed, nameTaken.actionCardSpecStatus())
+
+        // changed_since_prepared without note stays Expired (matches web metadata.result.note !== undefined).
+        val changedWithoutNote =
+            wireCard(
+                state = "expired",
+                resultJson = """{"kind":"prepared-request","outcome":"changed_since_prepared"}""",
+            )
+        assertFalse(changedWithoutNote.isUnrunnablePreparedRequest)
+        assertEquals(RaftActionCardStatus.Expired, changedWithoutNote.actionCardSpecStatus())
+        assertNotNull(changedWithoutNote.actionCardExpiredLine(viewerUserId = deciderId, requesterName = null) { "12-26 00:00" })
+
+        // Executed success with note stays Executed / Done.
+        val executedNotRunning =
+            wireCard(
+                state = "executed",
+                resultJson = """{"kind":"prepared-request","outcome":"success","note":"not_running"}""",
+            )
+        assertFalse(executedNotRunning.isUnrunnablePreparedRequest)
+        assertEquals(RaftActionCardStatus.Executed, executedNotRunning.actionCardSpecStatus())
+
+        // Server-declined prepared request stays Declined.
+        val declined =
+            wireCard(
+                state = "expired",
+                resultJson = """{"kind":"prepared-request","outcome":"declined"}""",
+            )
+        assertFalse(declined.isUnrunnablePreparedRequest)
+        assertTrue(declined.isDeclined)
+        assertEquals(RaftActionCardStatus.Declined, declined.actionCardSpecStatus())
+
+        // Blank or non-string result.note does not trigger unrunnable Closed status.
+        for (rawNote in listOf("\"\"", "\"   \"", "123")) {
+            val badNote =
+                wireCard(
+                    state = "expired",
+                    resultJson = """{"kind":"prepared-request","outcome":"changed_since_prepared","note":$rawNote}""",
+                )
+            assertNull(badNote.resultNote)
+            assertFalse(badNote.isUnrunnablePreparedRequest)
+            assertEquals(RaftActionCardStatus.Expired, badNote.actionCardSpecStatus())
+        }
+
+        // Non-request:prepare card with changed_since_prepared + note stays Expired.
+        val nonPreparedCard = archived.copy(type = "agent:stop")
+        assertFalse(nonPreparedCard.isPreparedRequestAction)
+        assertFalse(nonPreparedCard.isUnrunnablePreparedRequest)
+        assertEquals(RaftActionCardStatus.Expired, nonPreparedCard.actionCardSpecStatus())
     }
 }

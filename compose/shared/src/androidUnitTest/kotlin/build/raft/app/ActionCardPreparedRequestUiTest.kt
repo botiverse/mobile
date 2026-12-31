@@ -73,10 +73,16 @@ class ActionCardPreparedRequestUiTest {
         addresseeUserId: String = deciderId,
         addresseeHandle: String? = "ada_handle",
         withDeclinedResult: Boolean = false,
+        wireResultJson: String? = null,
+        specResultText: String? = null,
+        expiresAt: String? = null,
     ): ThreadActionCard {
         val handleField = addresseeHandle?.let { """, "handle": "$it"""" }.orEmpty()
+        val expiresAtField = expiresAt?.let { """, "expiresAt": "$it"""" }.orEmpty()
+        val wireResultField = wireResultJson?.let { """, "result": $it""" }.orEmpty()
+        val resolvedResultText = specResultText ?: if (withDeclinedResult) "Declined" else null
         val resultBlock =
-            if (withDeclinedResult) {
+            if (resolvedResultText != null) {
                 """
                 ,"result": {
                   "root": "resRoot",
@@ -84,7 +90,7 @@ class ActionCardPreparedRequestUiTest {
                     "resRoot": {
                       "type": "Text",
                       "props": {
-                        "text": { "key": "actionCard.result.assistantOwnerAction.declined", "text": { "en": "Declined" } }
+                        "text": { "key": "actionCard.result.assistantOwnerAction.declined", "text": { "en": "$resolvedResultText" } }
                       }
                     }
                   }
@@ -97,7 +103,7 @@ class ActionCardPreparedRequestUiTest {
             """
             {
               "kind": "action-card",
-              "state": "$state",
+              "state": "$state"$expiresAtField$wireResultField,
               "requesterAgentId": "agent-1",
               "sourceServerId": "srv-1",
               "action": {
@@ -353,5 +359,83 @@ class ActionCardPreparedRequestUiTest {
             waitForIdle()
             onNodeWithText("Declined", useUnmergedTree = true).assertExists()
             onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
+        }
+
+    @Test
+    fun unrunnablePreparedRequestShowsClosedStatusAndReasonWithoutExpiredCopy() =
+        runRobolectricComposeUiTest {
+            val reason = "builder is already archived. Nothing was done."
+            val card =
+                preparedRequestCard(
+                    state = "expired",
+                    expiresAt = "2027-01-30T00:00:00.000Z",
+                    wireResultJson = """{"kind":"prepared-request","outcome":"changed_since_prepared","note":"agent_archived"}""",
+                    specResultText = reason,
+                )
+            val spec = assertNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    CompositionLocalProvider(
+                        LocalThreadViewerServerId provides "srv-1",
+                        LocalThreadActionCardNames provides names,
+                        LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = deciderId),
+                    ) {
+                        ThreadActionCardSpecView(
+                            messageId = "msg-5",
+                            card = card,
+                            spec = spec,
+                            commitEnabled = true,
+                            typedPending = false,
+                            executedTimeLabel = null,
+                            onAction = {},
+                        )
+                    }
+                }
+            }
+            onNodeWithText("Closed", useUnmergedTree = true).assertExists()
+            onAllNodesWithText("Expired", substring = true, useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("Closed by", substring = true, useUnmergedTree = true).assertCountEquals(0)
+            onNodeWithText(reason, useUnmergedTree = true).assertExists()
+            onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
+
+            onNodeWithContentDescription("Show or hide details", useUnmergedTree = true).performClick()
+            waitForIdle()
+            onAllNodesWithText(reason, useUnmergedTree = true).assertCountEquals(1)
+            onAllNodesWithText("Expired", substring = true, useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("Closed by", substring = true, useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
+        }
+
+    @Test
+    fun changedSincePreparedWithoutNoteKeepsExpiredStatus() =
+        runRobolectricComposeUiTest {
+            val card =
+                preparedRequestCard(
+                    state = "expired",
+                    wireResultJson = """{"kind":"prepared-request","outcome":"changed_since_prepared"}""",
+                    specResultText = "This changed since it was prepared.",
+                )
+            val spec = assertNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    CompositionLocalProvider(
+                        LocalThreadViewerServerId provides "srv-1",
+                        LocalThreadActionCardNames provides names,
+                        LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = deciderId),
+                    ) {
+                        ThreadActionCardSpecView(
+                            messageId = "msg-6",
+                            card = card,
+                            spec = spec,
+                            commitEnabled = true,
+                            typedPending = false,
+                            executedTimeLabel = null,
+                            onAction = {},
+                        )
+                    }
+                }
+            }
+            onNodeWithText("Expired", useUnmergedTree = true).assertExists()
+            onAllNodesWithText("Closed", useUnmergedTree = true).assertCountEquals(0)
         }
 }

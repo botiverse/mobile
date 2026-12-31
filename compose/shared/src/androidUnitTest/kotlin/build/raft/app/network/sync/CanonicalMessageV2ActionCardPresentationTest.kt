@@ -194,7 +194,7 @@ class CanonicalMessageV2ActionCardPresentationTest {
                 closedAt = "2026-10-20T09:00:00.000Z",
                 closedBy = closedByJson,
                 seatOutcome = seatOutcomeJson,
-                result = CanonicalActionCardResultV2(kind = "prepared-request", outcome = "declined"),
+                result = CanonicalActionCardResultV2(kind = "prepared-request", outcome = "changed_since_prepared", note = "agent_archived"),
             )
             store.applySnapshot(CanonicalMessageV2SnapshotFrame(scope, listOf(envelope(1, richCard)), cursor(1)))
             val restored = assertNotNull(reader.read(partitionA, "channel-a")).envelopes.single()
@@ -208,7 +208,62 @@ class CanonicalMessageV2ActionCardPresentationTest {
             assertEquals("user-artin", parsedCard.closedBy?.userId)
             assertEquals("artin", parsedCard.closedBy?.handle)
             assertEquals(ThreadActionCardSeatOutcome.ReadyInvite(count = 2), parsedCard.seatOutcome)
-            assertEquals("declined", parsedCard.resultOutcome)
+            assertEquals("changed_since_prepared", parsedCard.resultOutcome)
+            assertEquals("agent_archived", parsedCard.resultNote)
+        }
+    }
+
+    @Test
+    fun localActionCardUpdatedPersistsPreparedRequestResultNoteIntoDurableStore() = withFreshDatabase { database ->
+        val store = SqlDelightCanonicalMessageV2Store(database = database, now = { 1L })
+        val engine = CanonicalMessageV2GenerationEngine(
+            coordinator = CanonicalMessageV2BaselineCoordinator(),
+            store = store,
+            snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
+        )
+        val applier = CanonicalMessageV2LocalWriteApplier(generationEngine = engine)
+        val reader = CanonicalMessageV2DurableLastKnownReader(store)
+        val owner = SyncCoreLocalWriteOwner(
+            environmentId = "env-test",
+            serverId = "server-a",
+            principalId = "principal-a",
+        )
+        runBlocking {
+            engine.withScopeWriter(scope) {
+                assertEquals(
+                    CanonicalMessageV2CommitResult.Committed,
+                    engine.applySnapshot(
+                        CanonicalMessageV2SnapshotFrame(scope, listOf(envelope(1, card(confirmationVersion = 2))), cursor(1)),
+                    ),
+                )
+            }
+            val applyResult = applier.apply(
+                write = SyncCoreLocalMessageWrite.ActionCardUpdated(
+                    owner = owner,
+                    streamChannelId = ChannelId("thread-1"),
+                    parentChannelId = ChannelId("channel-a"),
+                    messageId = MessageId("message-1"),
+                    card = ThreadActionCard(
+                        type = "request:prepare",
+                        state = "expired",
+                        resultKind = "prepared-request",
+                        resultOutcome = "changed_since_prepared",
+                        resultNote = "agent_archived",
+                        confirmationVersion = 2,
+                    ),
+                ),
+                unifiedMessageStoreEnabled = true,
+            )
+            assertEquals(CanonicalMessageV2LocalWriteResult.Applied(1), applyResult)
+            val restored = assertNotNull(reader.read(partitionA, "channel-a")).envelopes.single()
+            val stored = decodeStoredActionCard(restored.fact.actionMetadata)
+            assertEquals("expired", stored.state)
+            assertEquals("prepared-request", stored.result?.kind)
+            assertEquals("changed_since_prepared", stored.result?.outcome)
+            assertEquals("agent_archived", stored.result?.note)
+            val projected = assertNotNull(restored.toThreadMessageItem(currentUserId = "user-artin"))
+            val parsed = assertNotNull(actionCardFromMessageMetadata(projected.metadata))
+            assertEquals("agent_archived", parsed.resultNote)
         }
     }
 

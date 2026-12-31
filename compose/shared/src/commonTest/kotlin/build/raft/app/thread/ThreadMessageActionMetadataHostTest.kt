@@ -333,6 +333,81 @@ class ThreadMessageActionMetadataHostTest {
         assertFalse(retractedLine.retractable)
     }
 
+    @Test
+    fun reactiveProjectionReprojectsWhenPreparedRequestResultNoteArrives() {
+        val partition = DurablePartitionKey("server-a", "user-1", SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID, "env-test")
+        val scope = SyncScopeKey(partition, "channel-a", "channel")
+        val coverage = ScopeCoverageSummary(
+            reachesOldest = true,
+            headAtVerify = true,
+            highestCoveredSeq = 1L,
+            lowestCoveredSeq = 1L,
+            hasOlderGap = false,
+            hasNewerGap = false,
+            segmentCount = 1,
+            hasLocalCoverage = true,
+        )
+        val existingRow = RaftThreadMessageItem(
+            id = "m-prep",
+            authorId = "agent-1",
+            authorName = "Bot",
+            authorKind = "agent",
+            isOwn = false,
+            avatarLabel = "B",
+            timestampLabel = "2026-12-31T04:00:00.000Z",
+            seq = 1L,
+            messageType = "Chat",
+            metadata = mapOf(
+                "actionCard.kind" to "action-card",
+                "actionCard.type" to "request:prepare",
+                "actionCard.state" to "expired",
+                "actionCard.resultKind" to "prepared-request",
+                "actionCard.resultOutcome" to "changed_since_prepared",
+            ),
+            body = "",
+            replyCount = 0,
+        )
+        val incomingEnvelope = envelope(
+            id = "m-prep",
+            seq = 1L,
+            messageType = "chat",
+            content = "",
+            replyCount = 0,
+            actionMetadata = Json.parseToJsonElement(
+                """{"kind":"action-card","state":"expired","action":{"type":"request:prepare"},"result":{"kind":"prepared-request","outcome":"changed_since_prepared","note":"agent_archived"}}""",
+            ).jsonObject,
+        )
+        val payload = RaftThreadScreenPayload(
+            streamChannelId = "channel-a",
+            title = "#general",
+            messages = listOf(existingRow),
+        )
+        val projected = applyUnifiedScopeProjectionToPayload(
+            currentPayload = payload,
+            projection = UnifiedScopeProjection(
+                scope = scope,
+                canonicalEnvelopes = listOf(incomingEnvelope),
+                coverageSummary = coverage,
+            ),
+            currentUserId = "user-1",
+        )
+        val updatedCard = assertNotNull(projected.messages.single().threadActionCard())
+        assertEquals("agent_archived", updatedCard.resultNote)
+        assertTrue(updatedCard.isUnrunnablePreparedRequest)
+
+        // Applying the same envelope once resultNote matches hits the reactive fast-path skip.
+        val secondPass = applyUnifiedScopeProjectionToPayload(
+            currentPayload = projected,
+            projection = UnifiedScopeProjection(
+                scope = scope,
+                canonicalEnvelopes = listOf(incomingEnvelope),
+                coverageSummary = coverage,
+            ),
+            currentUserId = "user-1",
+        )
+        assertTrue(secondPass === projected, "matching resultNote hits reactive fast-path skip")
+    }
+
     private fun envelope(
         id: String,
         seq: Long,
