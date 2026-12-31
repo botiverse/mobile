@@ -1,4 +1,4 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
 
 package build.raft.app
 
@@ -13,8 +13,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.uikit.LocalUIViewController
-import kotlin.native.ref.WeakReference
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSMapTable
 import platform.UIKit.UIViewController
 
 // iOS / iPadOS (and Designed for iPad on Apple Silicon Mac) file drops onto the composer:
@@ -109,7 +109,7 @@ object RaftIosComposerFileDropHost {
     var onViewControllerZoneRegistered: ((UIViewController) -> Unit)? = null
 
     private data class Zone(
-        val viewControllerRef: WeakReference<UIViewController>,
+        val vcToken: String,
         val zoneId: String,
         val state: ThreadComposerFileDropState,
         val onDropFiles: (ThreadComposerFileDrop) -> Unit,
@@ -119,17 +119,56 @@ object RaftIosComposerFileDropHost {
         var bottom: Double = 0.0,
         val onHighlightOverride: ((Boolean) -> Unit)? = null,
     ) {
-        fun matches(viewController: UIViewController): Boolean = viewControllerRef.get() === viewController
-
         fun contains(x: Double, y: Double): Boolean =
             right > left && bottom > top && x >= left && x <= right && y >= top && y <= bottom
     }
 
+    // Native Objective-C ARC zeroing weak-key table (`UIViewController` -> monotonic token).
+    // Kotlin/Native's `kotlin.native.ref.WeakReference<UIViewController>` tracks only the transient
+    // Kotlin interop wrapper (which can be collected immediately and does not share `===` identity
+    // across Swift/Kotlin calls); `NSMapTable.weakToStrongObjectsMapTable()` uses true ObjC weak
+    // references and real ObjC `UIViewController` identity without retaining any controller.
+    private val vcTokens = NSMapTable.weakToStrongObjectsMapTable()
     private var nextId = 0L
+    private var nextVcTokenId = 0L
     private val zones = mutableListOf<Zone>()
 
+    private fun existingToken(viewController: UIViewController): String? =
+        vcTokens.objectForKey(viewController) as? String
+
+    private fun tokenFor(viewController: UIViewController): String {
+        existingToken(viewController)?.let { return it }
+        val token = "ios-drop-vc-${++nextVcTokenId}"
+        vcTokens.setObject(token, forKey = viewController)
+        return token
+    }
+
     private fun pruneDeadZones() {
-        zones.removeAll { it.viewControllerRef.get() == null }
+        if (zones.isEmpty()) return
+        val liveTokens = HashSet<String>()
+        val keys = vcTokens.keyEnumerator()
+        while (keys != null) {
+            val key = keys.nextObject() ?: break
+            val token = vcTokens.objectForKey(key) as? String
+            if (token != null) liveTokens += token
+        }
+        zones.removeAll { it.vcToken !in liveTokens }
+    }
+
+    private fun pruneUnusedTokens() {
+        val activeTokens = zones.mapTo(HashSet()) { it.vcToken }
+        val unusedKeys = mutableListOf<Any>()
+        val keys = vcTokens.keyEnumerator()
+        while (keys != null) {
+            val key = keys.nextObject() ?: break
+            val token = vcTokens.objectForKey(key) as? String
+            if (token == null || token !in activeTokens) {
+                unusedKeys += key
+            }
+        }
+        for (key in unusedKeys) {
+            vcTokens.removeObjectForKey(key)
+        }
     }
 
     internal fun nextZoneId(): String = "ios-drop-zone-${++nextId}"
@@ -145,10 +184,11 @@ object RaftIosComposerFileDropHost {
         bottom: Double = 0.0,
     ) {
         pruneDeadZones()
+        val vcToken = tokenFor(viewController)
         zones.removeAll { it.zoneId == zoneId }
         zones +=
             Zone(
-                viewControllerRef = WeakReference(viewController),
+                vcToken = vcToken,
                 zoneId = zoneId,
                 state = state,
                 onDropFiles = onDropFiles,
@@ -178,11 +218,12 @@ object RaftIosComposerFileDropHost {
         sink: RaftIosComposerFileDropTestSink,
     ): String {
         pruneDeadZones()
+        val vcToken = tokenFor(viewController)
         val zoneId = nextZoneId()
         val state = ThreadComposerFileDropState()
         zones +=
             Zone(
-                viewControllerRef = WeakReference(viewController),
+                vcToken = vcToken,
                 zoneId = zoneId,
                 state = state,
                 onDropFiles = { drop ->
@@ -203,24 +244,35 @@ object RaftIosComposerFileDropHost {
     }
 
     fun unregisterZone(zoneId: String) {
-        pruneDeadZones()
         zones.removeAll { it.zoneId == zoneId }
+        pruneDeadZones()
+        pruneUnusedTokens()
+    }
+
+    /** Test-only helper: collects Kotlin/Native interop wrappers and prunes dead VC zones. */
+    fun collectAndPruneForTest() {
+        kotlin.native.runtime.GC.collect()
+        pruneDeadZones()
+        pruneUnusedTokens()
     }
 
     fun hasActiveZones(viewController: UIViewController): Boolean {
         pruneDeadZones()
-        return zones.any { it.matches(viewController) && it.right > it.left && it.bottom > it.top }
+        val vcToken = existingToken(viewController) ?: return false
+        return zones.any { it.vcToken == vcToken && it.right > it.left && it.bottom > it.top }
     }
 
     fun hitTestZoneId(viewController: UIViewController, x: Double, y: Double): String? {
         pruneDeadZones()
-        return zones.lastOrNull { it.matches(viewController) && it.contains(x, y) }?.zoneId
+        val vcToken = existingToken(viewController) ?: return null
+        return zones.lastOrNull { it.vcToken == vcToken && it.contains(x, y) }?.zoneId
     }
 
     fun setHighlightedZone(viewController: UIViewController, zoneId: String?) {
         pruneDeadZones()
+        val vcToken = existingToken(viewController) ?: return
         for (zone in zones) {
-            if (!zone.matches(viewController)) continue
+            if (zone.vcToken != vcToken) continue
             val shouldHighlight = zoneId != null && zone.zoneId == zoneId
             val wasDragging = zone.state.dragging
             if (shouldHighlight) {
@@ -256,7 +308,8 @@ object RaftIosComposerFileDropHost {
                 NSFileManager.defaultManager.removeItemAtPath(path, null)
             }
         }
-        val zone = zones.firstOrNull { it.matches(viewController) && it.zoneId == zoneId }
+        val vcToken = existingToken(viewController)
+        val zone = vcToken?.let { token -> zones.firstOrNull { it.vcToken == token && it.zoneId == zoneId } }
         if (zone == null) {
             cleanup()
             return false

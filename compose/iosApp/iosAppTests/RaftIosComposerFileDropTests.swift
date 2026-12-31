@@ -307,4 +307,29 @@ final class RaftIosComposerFileDropTests: XCTestCase {
         let dropInteractions = loadedVC.view.interactions.filter { $0 is UIDropInteraction }
         XCTAssertEqual(dropInteractions.count, 1)
     }
+
+    @MainActor
+    func testHostDoesNotRetainRegisteredViewController() {
+        weak var weakVC: UIViewController?
+        autoreleasepool {
+            let ephemeralVC = UIViewController()
+            weakVC = ephemeralVC
+            _ = RaftIosComposerFileDropHost.shared.registerTestZone(
+                viewController: ephemeralVC,
+                left: 0,
+                top: 0,
+                right: 300,
+                bottom: 100,
+                sink: RecordingSink()
+            )
+            XCTAssertTrue(RaftIosComposerFileDropHost.shared.hasActiveZones(viewController: ephemeralVC))
+        }
+        for _ in 0..<10 where weakVC != nil {
+            autoreleasepool {
+                RaftIosComposerFileDropHost.shared.collectAndPruneForTest()
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertNil(weakVC, "RaftIosComposerFileDropHost must hold UIViewController weakly")
+    }
 }
