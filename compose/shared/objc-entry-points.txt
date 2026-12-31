@@ -12,6 +12,11 @@ callable build.raft.app.RaftIosAvPlayerSpeedMenuHost.*
 callable build.raft.app.RaftIosAvPlayerSpeedMenuHost.Companion.*
 function build.raft.app.RaftIosComposerEditorFocusListener.composerEditorFocusChanged
 callable build.raft.app.RaftIosComposerEditorFocusListener.Companion.*
+callable build.raft.app.RaftIosComposerFileDropHost.*
+callable build.raft.app.RaftIosComposerFileDropHost.Companion.*
+function build.raft.app.RaftIosComposerFileDropTestSink.onDropped
+function build.raft.app.RaftIosComposerFileDropTestSink.onHighlightChanged
+callable build.raft.app.RaftIosComposerFileDropTestSink.Companion.*
 callable build.raft.app.RaftIosComposerImagePasteHost.*
 callable build.raft.app.RaftIosComposerImagePasteHost.Companion.*
 callable build.raft.app.RaftIosHandsLaunchUploads.*

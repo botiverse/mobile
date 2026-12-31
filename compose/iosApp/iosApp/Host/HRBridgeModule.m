@@ -3963,6 +3963,8 @@ static NSDictionary *RaftFeedbackDiagnosticsWriteArchive(BOOL (^isCancelled)(voi
                       didFinishUptime:(NSTimeInterval)didFinishUptime
                            completion:(void (^)(NSArray<NSDictionary *> *files, NSArray<NSDictionary *> *errors))completion;
 - (void)raft_processDocumentPickerURLs:(NSArray<NSURL *> *)urls;
+- (NSDictionary *)raft_attachmentPickerResultForFiles:(NSArray<NSDictionary *> *)files
+                                                errors:(NSArray<NSDictionary *> *)errors;
 - (void)raft_finishAttachmentPickerFiles:(NSArray<NSDictionary *> *)files
                                     errors:(NSArray<NSDictionary *> *)errors;
 - (nullable NSDictionary *)raft_cachePickedAttachmentURL:(NSURL *)sourceURL
@@ -5034,6 +5036,85 @@ static NSDictionary *RaftFeedbackDiagnosticsBindingPayload(NSDictionary *binding
         }
     }
     return @{ @"status" : @"ok" };
+}
+
+- (void)threadAttachmentDrop:(NSDictionary *)args {
+    RaftBridgeCallback callback = args[RaftBridgeCallbackKey];
+    if (!callback) {
+        return;
+    }
+    NSDictionary *params = RaftBridgeParams(args);
+    NSArray *rawFileRefs = [params[@"fileRefs"] isKindOfClass:NSArray.class] ? params[@"fileRefs"] : @[];
+    if (rawFileRefs.count == 0) {
+        callback(@{
+            @"code" : @400,
+            @"bodyText" : @"",
+            @"errorCode" : @"attachment_read_failed",
+            @"errorBodyText" : @"No readable attachments"
+        });
+        return;
+    }
+    NSFileManager *fileManager = NSFileManager.defaultManager;
+    NSURL *cacheRoot = [fileManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *stagingRoot = [[[cacheRoot URLByAppendingPathComponent:RaftPickedAttachmentParentDirectoryName isDirectory:YES]
+        URLByAppendingPathComponent:RaftThreadImageCompressionDirectoryName isDirectory:YES]
+        URLByAppendingPathComponent:@"DropStaging" isDirectory:YES];
+    NSString *stagingPrefix = stagingRoot.path.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+    if (stagingPrefix.length > 0 && ![stagingPrefix hasSuffix:@"/"]) {
+        stagingPrefix = [stagingPrefix stringByAppendingString:@"/"];
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSDictionary *> *files = [NSMutableArray array];
+        NSMutableArray<NSDictionary *> *errors = [NSMutableArray array];
+        [rawFileRefs enumerateObjectsUsingBlock:^(id entry, NSUInteger index, BOOL *stop) {
+            NSString *rawRef = RaftBridgeRawString(entry);
+            NSURL *url = nil;
+            if ([rawRef hasPrefix:@"file://"]) {
+                url = [NSURL URLWithString:rawRef];
+            } else if (rawRef.length > 0) {
+                url = [NSURL fileURLWithPath:rawRef];
+            }
+            NSString *resolvedPath = url.isFileURL ? url.path.stringByResolvingSymlinksInPath.stringByStandardizingPath : @"";
+            BOOL inStaging = stagingPrefix.length > 0 && resolvedPath.length > 0 && [resolvedPath hasPrefix:stagingPrefix];
+            BOOL isDir = NO;
+            BOOL exists = inStaging && [fileManager fileExistsAtPath:resolvedPath isDirectory:&isDir] && !isDir;
+            if (!exists) {
+                [errors addObject:@{
+                    @"index" : @(index),
+                    @"errorCode" : @"attachment_read_failed",
+                    @"message" : @"Unable to read dropped attachment"
+                }];
+                return;
+            }
+            NSError *error = nil;
+            NSDictionary *file = [self raft_cachePickedAttachmentURL:[NSURL fileURLWithPath:resolvedPath]
+                                                        suggestedName:resolvedPath.lastPathComponent
+                                                             mimeType:nil
+                                                        compressImages:NO
+                                                                error:&error];
+            if (file) {
+                [files addObject:file];
+            } else {
+                [errors addObject:@{
+                    @"index" : @(index),
+                    @"errorCode" : @"attachment_read_failed",
+                    @"message" : error.localizedDescription ?: @"Unable to read attachment"
+                }];
+            }
+        }];
+        NSDictionary *result = [self raft_attachmentPickerResultForFiles:files errors:errors];
+        RaftDiagnosticsRecord(
+            @"info",
+            @"SlockKuiklyAttachment",
+            [NSString stringWithFormat:@"drop_finish code=%@ files=%lu errors=%lu",
+                                       result[@"code"] ?: @0,
+                                       (unsigned long)files.count,
+                                       (unsigned long)errors.count]
+        );
+        RaftBridgeRunOnMain(^{
+            callback(result ?: @{});
+        });
+    });
 }
 
 - (void)threadAttachmentUpload:(NSDictionary *)args {
@@ -7149,8 +7230,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     });
 }
 
-- (void)raft_finishAttachmentPickerFiles:(NSArray<NSDictionary *> *)files
-                                    errors:(NSArray<NSDictionary *> *)errors {
+- (NSDictionary *)raft_attachmentPickerResultForFiles:(NSArray<NSDictionary *> *)files
+                                                errors:(NSArray<NSDictionary *> *)errors {
     if (files.count == 0) {
         BOOL compressionFailed = NO;
         for (NSDictionary *entry in errors) {
@@ -7159,13 +7240,12 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                 break;
             }
         }
-        [self raft_finishAttachmentPicker:@{
+        return @{
             @"code" : @400,
             @"bodyText" : @"",
             @"errorCode" : compressionFailed ? @"attachment_image_compression_failed" : @"attachment_read_failed",
             @"errorBodyText" : compressionFailed ? @"Unable to compress image attachment" : @"No readable attachments"
-        }];
-        return;
+        };
     }
     NSMutableDictionary *body = [@{ @"files" : files } mutableCopy];
     if (errors.count > 0) {
@@ -7192,7 +7272,12 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         result[@"errorCode"] = compressionFailed ? @"attachment_image_compression_failed" : @"attachment_read_partial";
         result[@"errorBodyText"] = [NSString stringWithFormat:@"%lu attachment(s) could not be read", (unsigned long)errors.count];
     }
-    [self raft_finishAttachmentPicker:result];
+    return result;
+}
+
+- (void)raft_finishAttachmentPickerFiles:(NSArray<NSDictionary *> *)files
+                                    errors:(NSArray<NSDictionary *> *)errors {
+    [self raft_finishAttachmentPicker:[self raft_attachmentPickerResultForFiles:files errors:errors]];
 }
 
 - (NSDictionary *)raft_cachePickedAttachmentURL:(NSURL *)sourceURL

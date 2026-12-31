@@ -19,6 +19,7 @@ import shared
         // keeps the other mode's canvas (RaftIosAppearanceHost.canvasColor).
         RaftCmpIos.shared.hostCanvasColor = { RaftIosAppearanceHost.canvasColor }
         RaftIosPageOpenGate.log = { line in RaftIosDiagnosticsRecord("info", "RaftPageRouter", line) }
+        RaftIosComposerFileDrop.log = { level, line in RaftIosDiagnosticsRecord(level, "RaftIosFileDrop", line) }
     }
 
     @objc(controllerForPageName:pageData:)
@@ -146,6 +147,8 @@ import shared
         container.attachContent(content) { event, data in
             page.sendEvent(event: event, dataJson: RaftPageControllerFactory.jsonText(data))
         }
+        // iPadOS / Designed-for-iPad on Mac file drag-and-drop onto active message composers (#proj-mobile:#787).
+        RaftIosComposerFileDrop.attach(to: page.viewController)
         // Full-page back swipe: Compose horizontal content reports back-direction consumption.
         container.raftBackSwipeContentProbe = { point in
             page.contentConsumesBackSwipe(x: Double(point.x), y: Double(point.y))
@@ -156,6 +159,7 @@ import shared
         }
         // Covered (a native push, a full-screen presentation): the page closes its overlays.
         container.raftPageWillBeCoveredHook = {
+            RaftIosComposerFileDropHost.shared.clearHighlight(viewController: page.viewController)
             page.pageWillBeCovered()
         }
         // Scene-level toast overlay: bind to the hosting UIWindowScene (lazily registering the

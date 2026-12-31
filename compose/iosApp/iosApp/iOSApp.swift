@@ -1080,6 +1080,7 @@ final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
         )
         RaftIosNetworkPathMonitor.shared.start()
         RaftIosImagePaste.install()
+        RaftIosComposerFileDrop.sweepStaleStaging()
         RaftIosStoreReview.install()
         RaftIosOrientationLock.install()
         UNUserNotificationCenter.current().delegate = self
