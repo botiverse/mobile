@@ -6574,8 +6574,11 @@ private fun MemberProfile.mergeAuthoritativeProfile(
                 else incoming.agentAppliedReasoningEffort ?: agentAppliedReasoningEffort,
             agentMoving = if (replaceReadiness) incoming.agentMoving else incoming.agentMoving || agentMoving,
             agentComputerHidden =
-                if (replaceReadiness) incoming.agentComputerHidden
-                else incoming.agentComputerHidden || agentComputerHidden,
+                when {
+                    incoming.permissionBadges.any { it.startsWith("computer-id:") && it.length > "computer-id:".length } -> false
+                    replaceReadiness -> incoming.agentComputerHidden
+                    else -> incoming.agentComputerHidden || agentComputerHidden
+                },
             agentCreatorUserId = incoming.agentCreatorUserId ?: agentCreatorUserId,
             agentCreatorType = incoming.agentCreatorType ?: agentCreatorType,
             agentCreatorId = incoming.agentCreatorId ?: agentCreatorId,

@@ -401,7 +401,7 @@ internal fun MembersAgentActivityTab(
                                     )
                             ),
                             hasRawActivity = detail?.activity?.isNotEmpty() == true,
-                            hasComputer = !summary?.machineId.isNullOrBlank(),
+                            hasComputer = !summary?.machineId.isNullOrBlank() || summary?.computerHidden == true,
                             timeContext = timeContext,
                             onShowRaw = { changeView(MembersAgentActivityView.Raw) },
                             onOpenComputer = onOpenComputer,

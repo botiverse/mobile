@@ -1565,6 +1565,7 @@ internal class MembersAgentLifecycleInputs(
     /** Computers that refused to take this agent (`computer_allowed_users_v0`, slock #19911). */
     val notTakenBy: List<AgentNotTakenBy> = emptyList(),
     val canEditMachines: Boolean = false,
+    val canMoveNotAutomatic: (machineId: String) -> Boolean = { false },
     val notTakenCurrentUserId: String? = null,
     val notTakenServerMembers: List<MemberProfile> = emptyList(),
     val onOpenComputerById: ((String) -> Unit)? = null,
@@ -2736,6 +2737,7 @@ private fun MembersAgentProfileIdentity(
                     canEditMachines = lifecycle.canEditMachines,
                     serverMembers = lifecycle.notTakenServerMembers,
                     onOpenComputerById = lifecycle.onOpenComputerById,
+                    canMoveNotAutomatic = lifecycle.canMoveNotAutomatic,
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
             }

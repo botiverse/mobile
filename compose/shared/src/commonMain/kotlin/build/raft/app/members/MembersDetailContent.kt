@@ -477,6 +477,10 @@ internal class MembersAgentDetailPresentation(
     val agentServerMoveEnabled: Boolean = false,
     /** `computer_allowed_users_v0` on for this server: shows which Computers did not take this agent. */
     val computerAllowedUsersEnabled: Boolean = false,
+    /** At least one member-owned Computer (`placementEditor == "attacher"`) is listed on this server (slock #20326). */
+    val hasMemberOwnComputer: Boolean = false,
+    /** Visible Computers on this server where this viewer can place agents (`canPlaceAgents != false`, slock #20326). */
+    val notTakenPlaceableMachineIds: Set<String> = emptySet(),
 )
 
 @Composable
@@ -847,7 +851,9 @@ internal fun MembersDetailContent(
     val migrationBinding = remoteControls?.migration
     val migrationVisible =
         migrationBinding != null && canManage && !isExternalAgent &&
-            !detail?.summary?.machineId.isNullOrBlank()
+            (!detail?.summary?.machineId.isNullOrBlank() ||
+                detail?.summary?.computerHidden == true ||
+                member.agentComputerHidden)
     val migrationHub = migrationBinding?.readHub ?: LocalAgentMigrationReadHub.current
     val cleanMigrationServerId = currentServerId?.trim()?.takeIf { it.isNotEmpty() }
     val usesSharedMigrationHub = migrationHub != null && cleanMigrationServerId != null
@@ -1717,8 +1723,7 @@ internal fun MembersDetailContent(
             val agentNotTakenEntries =
                 if (
                     member.kind == MemberKind.Agent &&
-                    (presentation.computerAllowedUsersEnabled ||
-                        detail?.summary?.notTakenBy?.any { it.reason == build.raft.app.data.ComputerNotTakenReason.NotAutomatic } == true) &&
+                    (presentation.computerAllowedUsersEnabled || presentation.hasMemberOwnComputer) &&
                     membersAgentAwaitsComputer(
                         machineId = detail?.summary?.machineId ?: member.membersComputerId,
                         deleted = deleted || member.agentDeletedAt?.isNotBlank() == true,
@@ -1734,6 +1739,9 @@ internal fun MembersDetailContent(
                     emptyList()
                 }
             val agentNotTakenCanEditMachines = membersServerRoleCanEditMachines(remoteControls?.serverRole)
+            val agentNotTakenCanMoveNotAutomatic: (String) -> Boolean = { machineId ->
+                canViewPrivate && machineId in presentation.notTakenPlaceableMachineIds
+            }
             val agentNotTakenServerMembers =
                 currentServerId?.trim()?.takeIf { it.isNotEmpty() }?.let { sid ->
                     serverMembersState.entryFor(ServerId(sid))?.members.orEmpty()
@@ -1833,6 +1841,7 @@ internal fun MembersDetailContent(
                             serverMoveExpandComputerTick = serverMoveExpandComputerTick,
                             notTakenBy = agentNotTakenEntries,
                             canEditMachines = agentNotTakenCanEditMachines,
+                            canMoveNotAutomatic = agentNotTakenCanMoveNotAutomatic,
                         ),
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -2236,6 +2245,7 @@ internal fun MembersDetailContent(
                                                 computerHold = computerHold,
                                                 notTakenBy = agentNotTakenEntries,
                                                 canEditMachines = agentNotTakenCanEditMachines,
+                                                canMoveNotAutomatic = agentNotTakenCanMoveNotAutomatic,
                                                 notTakenCurrentUserId = currentUserId,
                                                 notTakenServerMembers = agentNotTakenServerMembers,
                                                 onOpenComputerById = actions.onOpenComputerById,

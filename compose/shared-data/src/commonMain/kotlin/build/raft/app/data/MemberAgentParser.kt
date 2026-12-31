@@ -1402,7 +1402,7 @@ private fun WireAgent.toMemberProfile(): MemberProfile {
         agentDeletedAt = deletedAt?.takeIf { it.isNotBlank() },
         agentComputerHidden =
             computerHidden == true &&
-                firstNonBlank(computerId, machineId, runtimeProfile?.current?.machineId) == null,
+                firstNonBlank(computerId, machineId) == null,
         lastSeenAt = lastSeenAt?.takeIf { it.isNotBlank() },
         assistantPausedAt = assistantPausedAt?.takeIf { it.isNotBlank() },
         assistantPausedByName =

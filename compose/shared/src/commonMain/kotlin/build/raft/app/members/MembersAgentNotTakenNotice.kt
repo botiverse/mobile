@@ -93,7 +93,7 @@ internal fun formatAgentNotTakenEntryParts(
     canEditMachines: Boolean,
     resolveName: (ComputerPlacementPerson) -> String,
     copy: AgentNotTakenCopy,
-    canMoveNotAutomatic: Boolean? = null,
+    canMoveNotAutomatic: Boolean = false,
 ): Pair<String, String> {
     val creator = entry.creator
     val ask = entry.ask
@@ -106,8 +106,7 @@ internal fun formatAgentNotTakenEntryParts(
     val viewerCanMove = viewerIsAsk || (ask == null && canEditMachines)
 
     if (entry.reason == ComputerNotTakenReason.NotAutomatic) {
-        val showMove = canMoveNotAutomatic ?: viewerCanMove
-        return copy.notAutomatic(computerPlaceholder) to if (showMove) copy.youCanMove else ""
+        return copy.notAutomatic(computerPlaceholder) to if (canMoveNotAutomatic) copy.youCanMove else ""
     }
 
     val why =
@@ -192,6 +191,7 @@ internal fun MembersAgentNotTakenNotice(
     canEditMachines: Boolean,
     serverMembers: List<MemberProfile>,
     onOpenComputerById: ((String) -> Unit)?,
+    canMoveNotAutomatic: (machineId: String) -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     if (entries.isEmpty()) return
@@ -224,6 +224,7 @@ internal fun MembersAgentNotTakenNotice(
                             canEditMachines = canEditMachines,
                             resolveName = resolveName,
                             copy = copy,
+                            canMoveNotAutomatic = canMoveNotAutomatic(entry.machineId),
                         )
                     val line =
                         buildAnnotatedString {

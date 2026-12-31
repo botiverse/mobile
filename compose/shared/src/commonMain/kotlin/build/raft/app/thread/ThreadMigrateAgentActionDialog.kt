@@ -71,24 +71,28 @@ internal data class ThreadMigrateAgentActionTarget(
     val executionMode: String?,
     val sourceMachineId: String?,
     val blockedReason: String?,
+    val computerHidden: Boolean = false,
 ) {
     val placesWithoutSource: Boolean
-        get() = agentMigrateCardPlacesWithoutSource(executionMode, sourceMachineId, blockedReason)
+        get() = agentMigrateCardPlacesWithoutSource(executionMode, sourceMachineId, blockedReason, computerHidden)
 }
 
 /**
- * Web `actionCardIntentFlows.tsx` `placesWithoutSource` for `agent:migrate`:
- * a BYOC agent on no Computer (`machineId` absent) or on a Computer whose access was revoked
- * (`computer_access_revoked`) is placed directly on the target without a source (not a Pro migration).
+ * Web `actionCardIntentFlows.tsx` `placesWithoutSource` for `agent:migrate` (slock #20326):
+ * a BYOC agent on no Computer (`machineId` absent and not `computerHidden`) or on a Computer whose
+ * access was revoked (`computer_access_revoked`) is placed directly on the target without a source
+ * (not a Pro migration).
  */
 internal fun agentMigrateCardPlacesWithoutSource(
     executionMode: String?,
     machineId: String?,
     blockedReason: String?,
+    computerHidden: Boolean = false,
 ): Boolean {
     val isByoc = executionMode.isNullOrBlank() || executionMode.trim().equals("byoc", ignoreCase = true)
     if (!isByoc) return false
-    return machineId.isNullOrBlank() || agentBlockedState(blockedReason) == AgentBlockedState.ComputerAccessRevoked
+    val onComputer = !machineId.isNullOrBlank() || computerHidden
+    return !onComputer || agentBlockedState(blockedReason) == AgentBlockedState.ComputerAccessRevoked
 }
 
 /**
@@ -103,6 +107,7 @@ internal fun resolveThreadMigrateAgentActionTarget(
     if (!detail?.deletedAt.isNullOrBlank() || !memberProfile?.agentDeletedAt.isNullOrBlank()) return null
     val executionMode = detail?.executionMode?.takeIf { it.isNotBlank() }
     val sourceMachineId = detail?.machineId?.takeIf { it.isNotBlank() }
+    val computerHidden = (detail?.computerHidden == true || memberProfile?.agentComputerHidden == true) && sourceMachineId == null
     val runtime = detail?.runtime?.takeIf { it.isNotBlank() } ?: memberProfile?.roleDescription?.takeIf { it.isNotBlank() }
     val blockedReason = memberProfile?.agentBlockedReason?.takeIf { it.isNotBlank() }
     val agentName =
@@ -118,6 +123,7 @@ internal fun resolveThreadMigrateAgentActionTarget(
         executionMode = executionMode,
         sourceMachineId = sourceMachineId,
         blockedReason = blockedReason,
+        computerHidden = computerHidden,
     )
 }
 

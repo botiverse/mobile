@@ -1,6 +1,7 @@
 package build.raft.app.members
 
 import build.raft.app.data.isFor
+import build.raft.app.data.isMemberOwnComputer
 import build.raft.app.agents.LocalAgentMigrationReadHub
 import build.raft.app.assistant.AssistantOwnerScope
 import build.raft.app.assistant.LocalAssistantOwnerScope
@@ -1601,8 +1602,20 @@ internal fun MemberDetailPageContent(
                             accountId = current.currentUserId.orEmpty(),
                             serverId = current.server.id.value,
                         )
+                    val computersForNotTaken =
+                        computersState.selectComputerServerSlice(current.server.id.value).machines
+                    val hasMemberOwnComputer =
+                        remember(computersForNotTaken) {
+                            computersForNotTaken.any { it.isMemberOwnComputer }
+                        }
+                    val notTakenPlaceableMachineIds =
+                        remember(computersForNotTaken) {
+                            computersForNotTaken
+                                .filter { it.canPlaceAgents }
+                                .mapTo(hashSetOf()) { it.id }
+                        }
                     val agentAwaitsComputerForNotTaken =
-                        computerAllowedUsersEnabled &&
+                        (computerAllowedUsersEnabled || hasMemberOwnComputer) &&
                             membersAgentAwaitsComputer(
                                 machineId = selectedAgentDetail.summary?.machineId ?: member.membersComputerId,
                                 deleted =
@@ -1617,6 +1630,9 @@ internal fun MemberDetailPageContent(
                                     !current.accessMode.allowsPrivateAgentSurfaces ||
                                         (selectedAgentDetail.summary?.profileProjection?.takeIf { it.isNotBlank() }
                                             ?: member.profileProjection) == "channel_summary",
+                                computerHidden =
+                                    selectedAgentDetail.summary?.computerHidden == true ||
+                                        member.agentComputerHidden,
                             )
                     DisposableEffect(
                         provider.realtimeDomainEventOwner,
@@ -2150,6 +2166,8 @@ internal fun MemberDetailPageContent(
                             agentDmPolicyEnabled = agentDmPolicyEnabled && current.accessMode.allowsPrivateAgentSurfaces,
                             agentServerMoveEnabled = agentServerMoveEnabled && current.accessMode.allowsPrivateAgentSurfaces,
                             computerAllowedUsersEnabled = computerAllowedUsersEnabled,
+                            hasMemberOwnComputer = hasMemberOwnComputer,
+                            notTakenPlaceableMachineIds = notTakenPlaceableMachineIds,
                             onAgentPanelTabOrderChange = { orderedTabs ->
                                 val previousOrder = agentPanelTabOrder
                                 val nextOrder = orderedTabs.toMembersAgentPanelTabOrderWireKeys()

@@ -965,24 +965,47 @@ class ComputerAllowedUsersTest {
             build.raft.app.members.formatAgentNotTakenEntryParts(
                 entry = notTakenBy.single(),
                 computerPlaceholder = "lin-mac",
-                currentUserId = "u-lin",
-                canEditMachines = false,
-                resolveName = { it.name },
-                copy = copy,
-            )
-        assertEquals("lin-mac doesn't take agents by itself.", whyCanMove)
-        assertEquals("You can move it there from its profile.", nextCanMove)
-
-        val (_, nextCannotMove) =
-            build.raft.app.members.formatAgentNotTakenEntryParts(
-                entry = notTakenBy.single(),
-                computerPlaceholder = "lin-mac",
                 currentUserId = "u-other",
                 canEditMachines = false,
                 resolveName = { it.name },
                 copy = copy,
+                canMoveNotAutomatic = true,
+            )
+        assertEquals("lin-mac doesn't take agents by itself.", whyCanMove)
+        assertEquals("You can move it there from its profile.", nextCanMove)
+
+        // Even when the viewer is `ask` (attacher) or an admin, `canMoveNotAutomatic = false`
+        // (e.g. cannot view private agent surfaces or machine is not placeable) hides the move line.
+        val (_, nextCannotMove) =
+            build.raft.app.members.formatAgentNotTakenEntryParts(
+                entry = notTakenBy.single(),
+                computerPlaceholder = "lin-mac",
+                currentUserId = "u-lin",
+                canEditMachines = true,
+                resolveName = { it.name },
+                copy = copy,
+                canMoveNotAutomatic = false,
             )
         assertEquals("", nextCannotMove)
+
+        // 5. `agentMigrateCardPlacesWithoutSource` treats `computerHidden = true` as on a Computer
+        //    (so it is a Pro migration unless `computer_access_revoked`, never placed without source).
+        assertFalse(
+            build.raft.app.thread.agentMigrateCardPlacesWithoutSource(
+                executionMode = "byoc",
+                machineId = null,
+                blockedReason = null,
+                computerHidden = true,
+            ),
+        )
+        assertTrue(
+            build.raft.app.thread.agentMigrateCardPlacesWithoutSource(
+                executionMode = "byoc",
+                machineId = null,
+                blockedReason = "computer_access_revoked",
+                computerHidden = true,
+            ),
+        )
 
         // 3. `shouldShowComputerPlacementSection` hides a revoked, empty member's Computer read-only
         //    and keeps a populated member's Computer visible read-only for owners/admins.

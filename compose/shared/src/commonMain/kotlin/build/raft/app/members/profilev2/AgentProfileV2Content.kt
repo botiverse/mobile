@@ -286,6 +286,7 @@ internal class AgentProfileV2Inputs(
     val serverMoveExpandComputerTick: Int = 0,
     val notTakenBy: List<AgentNotTakenBy> = emptyList(),
     val canEditMachines: Boolean = false,
+    val canMoveNotAutomatic: (machineId: String) -> Boolean = { false },
 )
 
 /**
@@ -878,6 +879,7 @@ private fun ColumnScope.AgentProfileV2RootPage(
                     canEditMachines = inputs.canEditMachines,
                     serverMembers = serverMembers,
                     onOpenComputerById = inputs.actions.onOpenComputerById,
+                    canMoveNotAutomatic = inputs.canMoveNotAutomatic,
                     modifier = Modifier.padding(horizontal = MembersAgentProfileInset),
                 )
             }

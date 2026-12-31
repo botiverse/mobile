@@ -511,7 +511,7 @@ internal fun RaftComputerPlacementSection(
                 }
             }
 
-            if (!placement.canEdit) {
+            if (!placement.canEdit && !readOnly) {
                 val changeByText =
                     placement.attachedBy?.let { attacher ->
                         stringResource(Res.string.settings_computers_placement_change_by_attacher, personName(attacher))
