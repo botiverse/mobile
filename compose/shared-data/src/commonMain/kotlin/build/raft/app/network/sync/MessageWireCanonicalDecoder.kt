@@ -1,7 +1,6 @@
 package build.raft.app.network.sync
 
 import build.raft.app.reportProjectionRowDropped
-import build.raft.app.canonical.message.CanonicalAttachmentStickerWire
 import build.raft.app.canonical.message.CanonicalAttachmentWire
 import build.raft.app.canonical.message.CanonicalCommentHostSourceWire
 import build.raft.app.canonical.message.CanonicalCommentRefWire
@@ -189,35 +188,7 @@ private fun JsonObject.toCanonicalAttachment(): CanonicalAttachmentWire? {
         height = strictInt("height"),
         thumbnailUrl = nullableString("thumbnailUrl"),
         hasThumbnail = strictBoolean("hasThumbnail"),
-        presentation = nullableString("presentation"),
-        sticker = parseCanonicalAttachmentStickerWire(this["sticker"]),
         videoEncoding = nullableString("videoEncoding"),
-    )
-}
-
-private val CanonicalStickerPackIdPattern = Regex("""^[a-z0-9]+(?:[.-][a-z0-9]+)*$""")
-private val CanonicalStickerItemIdPattern = Regex("""^[a-z0-9]+(?:-[a-z0-9]+)*$""")
-
-// Retained for canonicalMessageManifest.v7.json wire/storage compatibility while stickers are
-// retired; app-domain projections ignore attachment sticker/presentation metadata (#triage:#1038).
-private fun parseCanonicalAttachmentStickerWire(value: JsonElement?): CanonicalAttachmentStickerWire? {
-    val obj = value as? JsonObject ?: return null
-    val packIdPrim = obj["packId"] as? JsonPrimitive ?: return null
-    if (!packIdPrim.isString) return null
-    val packId = packIdPrim.content
-    if (packId.length > 64 || !CanonicalStickerPackIdPattern.matches(packId)) return null
-    val versionPrim = obj["version"] as? JsonPrimitive ?: return null
-    if (versionPrim.isString) return null
-    val versionLong = versionPrim.longOrNull ?: return null
-    if (versionLong < 1L || versionLong > Int.MAX_VALUE.toLong()) return null
-    val stickerIdPrim = obj["stickerId"] as? JsonPrimitive ?: return null
-    if (!stickerIdPrim.isString) return null
-    val stickerId = stickerIdPrim.content
-    if (stickerId.length > 64 || !CanonicalStickerItemIdPattern.matches(stickerId)) return null
-    return CanonicalAttachmentStickerWire(
-        packId = packId,
-        version = versionLong.toInt(),
-        stickerId = stickerId,
     )
 }
 

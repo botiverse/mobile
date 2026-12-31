@@ -1730,8 +1730,6 @@ private fun replyParentMismatchOrNull(
                 height = it.height,
                 thumbnailUrl = it.thumbnailUrl,
                 hasThumbnail = it.hasThumbnail,
-                presentation = it.presentation,
-                sticker = it.sticker,
                 videoEncoding = it.videoEncoding,
             )
         },

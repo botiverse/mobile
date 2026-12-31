@@ -66,9 +66,10 @@ fun decodeCanonicalMessageV2(
         return CanonicalMessageV2DecodeResult.Rejected(CANONICAL_MESSAGE_V2_UNSUPPORTED_SCHEMA)
     }
 
-    validateExactV2Shape(root)?.let { return CanonicalMessageV2DecodeResult.Rejected(it) }
+    val normalizedRoot = stripRetiredV7AttachmentStickerKeys(root)
+    validateExactV2Shape(normalizedRoot)?.let { return CanonicalMessageV2DecodeResult.Rejected(it) }
     val envelope = try {
-        canonicalMessageV2Json.decodeFromString<CanonicalMessageEnvelopeV2>(root.toString())
+        canonicalMessageV2Json.decodeFromString<CanonicalMessageEnvelopeV2>(normalizedRoot.toString())
     } catch (_: SerializationException) {
         return CanonicalMessageV2DecodeResult.Rejected(CANONICAL_MESSAGE_V2_EXACT_KEYS)
     } catch (_: IllegalArgumentException) {
@@ -244,11 +245,7 @@ private fun validateExactV2Shape(root: JsonObject): String? {
     val attachments = fact["attachments"] as? JsonArray ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
     if (attachments.any { element ->
             val obj = element as? JsonObject ?: return@any true
-            if (!obj.hasBaseAndNonNullOptionalKeys(CANONICAL_ATTACHMENT_BASE_KEYS, CANONICAL_ATTACHMENT_OPTIONAL_KEYS)) {
-                return@any true
-            }
-            val sticker = obj["sticker"]
-            sticker != null && (sticker as? JsonObject)?.hasExactKeys("packId", "version", "stickerId") != true
+            !obj.hasBaseAndNonNullOptionalKeys(CANONICAL_ATTACHMENT_BASE_KEYS, CANONICAL_ATTACHMENT_OPTIONAL_KEYS)
         }
     ) return CANONICAL_MESSAGE_V2_EXACT_KEYS
     val reactions = fact["reactions"] as? JsonArray ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
@@ -277,8 +274,50 @@ private val CANONICAL_ATTACHMENT_BASE_KEYS = setOf(
     "id", "filename", "mimeType", "sizeBytes", "width", "height", "thumbnailUrl",
 )
 private val CANONICAL_ATTACHMENT_OPTIONAL_KEYS = setOf(
-    "hasThumbnail", "presentation", "sticker", "videoEncoding",
+    "hasThumbnail", "videoEncoding",
 )
+
+/**
+ * Retired schema-v7 attachment keys (`slock#20364`, `#triage:#1038`) that may still exist in
+ * persisted SQLite rows written by 1.45–1.48 clients. Stripped narrowly on read before strict
+ * exact-key validation so upgrades never poison cached channels while every other unknown key
+ * stays rejected and encoders never emit these keys.
+ */
+private val RETIRED_V7_ATTACHMENT_STICKER_KEYS = setOf("presentation", "sticker")
+
+private fun stripRetiredV7AttachmentStickerKeys(root: JsonObject): JsonObject {
+    val fact = root["fact"] as? JsonObject ?: return root
+    val attachments = fact["attachments"] as? JsonArray ?: return root
+    val hasLegacyStickerKey = attachments.any { element ->
+        val obj = element as? JsonObject ?: return@any false
+        RETIRED_V7_ATTACHMENT_STICKER_KEYS.any { it in obj }
+    }
+    if (!hasLegacyStickerKey) return root
+    val strippedAttachments = JsonArray(
+        attachments.map { element ->
+            val obj = element as? JsonObject ?: return@map element
+            if (RETIRED_V7_ATTACHMENT_STICKER_KEYS.none { it in obj }) {
+                obj
+            } else {
+                JsonObject(obj.filterKeys { it !in RETIRED_V7_ATTACHMENT_STICKER_KEYS })
+            }
+        }
+    )
+    val strippedFact = JsonObject(
+        buildMap(fact.size) {
+            for ((k, v) in fact) {
+                put(k, if (k == "attachments") strippedAttachments else v)
+            }
+        }
+    )
+    return JsonObject(
+        buildMap(root.size) {
+            for ((k, v) in root) {
+                put(k, if (k == "fact") strippedFact else v)
+            }
+        }
+    )
+}
 
 /** Optional `$.fact` key (RFC 077): present only on a retracted message. */
 private const val CANONICAL_MESSAGE_V2_RETRACTION_KEY = "deletedAt"

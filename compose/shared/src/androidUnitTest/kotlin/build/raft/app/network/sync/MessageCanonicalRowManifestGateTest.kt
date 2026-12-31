@@ -94,15 +94,4 @@ class MessageCanonicalRowManifestGateTest {
                 "Missing from canonical: ${wireDtoFields - canonicalFields}. Extra on canonical: ${canonicalFields - wireDtoFields}.",
         )
     }
-
-    @Test
-    fun canonicalAttachmentStickerFieldsEqualManifest() {
-        val manifestFields = nestedShapeFieldNames("attachmentSticker")
-        val canonicalFields =
-            declaredFieldNames(build.raft.app.canonical.message.CanonicalAttachmentStickerWire::class.java)
-        assertEquals(
-            manifestFields, canonicalFields,
-            "CanonicalAttachmentStickerWire must equal manifest nestedWireShapes.attachmentSticker.",
-        )
-    }
 }

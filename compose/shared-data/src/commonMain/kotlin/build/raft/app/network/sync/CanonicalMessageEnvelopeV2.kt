@@ -5,7 +5,6 @@ package build.raft.app.network.sync
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
-import build.raft.app.canonical.message.CanonicalAttachmentStickerWire
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -202,10 +201,6 @@ data class CanonicalAttachmentV2(
     val thumbnailUrl: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val hasThumbnail: Boolean? = null,
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val presentation: String? = null,
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val sticker: CanonicalAttachmentStickerWire? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val videoEncoding: String? = null,
 )
