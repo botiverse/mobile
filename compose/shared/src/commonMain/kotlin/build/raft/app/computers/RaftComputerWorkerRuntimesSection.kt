@@ -38,8 +38,9 @@ import build.raft.designsystem.theme.RaftTheme
  *   on that the Computer no longer reports.
  * - Each switch applies immediately (optimistic), rolls back on server refusal, and renders the
  *   refusal sentence (or localized fallback) under its row until the next change.
- * - Footer names who can change it (owner/admin vs Public any member) and offers "Make it mine"
- *   for a Public Computer the viewer connected.
+ * - Footer names who can change it (owner/admin vs ownerless connector/admin, keeping legacy
+ *   `any_member` copy for pre-slock#20376 servers) and offers "Make it mine" for a Public Computer
+ *   the viewer connected.
  */
 
 internal const val RAFT_COMPUTER_WORKER_RUNTIMES_TAG = "computer-worker-runtimes"
@@ -88,10 +89,13 @@ internal fun RaftComputerWorkerRuntimesSection(
     val ownerName = computer.owner?.name?.trim()?.takeIf { it.isNotEmpty() }
     val publicComputer = computer.workerRuntimesChangeBy != "owner_or_admin" || ownerName == null
     val changeByText =
-        if (publicComputer) {
-            stringResource(Res.string.settings_computers_worker_runtimes_change_by_any_member)
-        } else {
-            stringResource(Res.string.settings_computers_worker_runtimes_change_by_owner, ownerName)
+        when {
+            !publicComputer ->
+                stringResource(Res.string.settings_computers_worker_runtimes_change_by_owner, ownerName)
+            computer.workerRuntimesChangeBy == "any_member" ->
+                stringResource(Res.string.settings_computers_worker_runtimes_change_by_any_member)
+            else ->
+                stringResource(Res.string.settings_computers_worker_runtimes_change_by_connector)
         }
 
     RaftSection(

@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.jetbrains.compose.resources.StringResource
 import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
@@ -49,20 +50,35 @@ internal const val RAFT_TRANSFER_OWNER_CONFIRM_TAG = "transfer-owner-confirm"
 internal const val RAFT_TRANSFER_OWNER_FAILED_TAG = "transfer-owner-failed"
 internal const val RAFT_TRANSFER_OWNER_SEARCH_TAG = "transfer-owner-person"
 
-/** The Computers list's owner line (web `ComputerOwnerLabel`): "Owner: <name>" or "Public (no owner)". */
+/**
+ * Web `noOwnerMessageId` (botiverse/slock #20374): what a Computer with no owner says —
+ * "Public (no owner)", or "No owner" while a placement list limits it (`allowedUserIds != null`,
+ * including an empty list `[]`), since people off that list cannot use or see it.
+ */
+internal fun raftComputerNoOwnerLabelRes(hasAllowedUsersList: Boolean): StringResource =
+    if (hasAllowedUsersList) Res.string.settings_computers_owner_none else Res.string.settings_computers_owner_public
+
+/** The Computers list's owner line (web `ComputerOwnerLabel`): "Owner: <name>" or [raftComputerNoOwnerLabelRes]. */
 @Composable
-internal fun raftComputerOwnerLabel(owner: RaftComputerCreatorModel?): String =
+internal fun raftComputerOwnerLabel(
+    owner: RaftComputerCreatorModel?,
+    hasAllowedUsersList: Boolean = false,
+): String =
     if (owner != null) {
         stringResource(Res.string.settings_computers_owner_rack_label, owner.displayName)
     } else {
-        stringResource(Res.string.settings_computers_owner_public)
+        stringResource(raftComputerNoOwnerLabelRes(hasAllowedUsersList))
     }
 
 /** The owner line on a card or list row, in the caption hint style, one line. */
 @Composable
-internal fun RaftComputerOwnerLine(owner: RaftComputerCreatorModel?, modifier: Modifier = Modifier) {
+internal fun RaftComputerOwnerLine(
+    owner: RaftComputerCreatorModel?,
+    modifier: Modifier = Modifier,
+    hasAllowedUsersList: Boolean = false,
+) {
     RaftText(
-        raftComputerOwnerLabel(owner),
+        raftComputerOwnerLabel(owner, hasAllowedUsersList = hasAllowedUsersList),
         modifier = modifier.testTag(RAFT_COMPUTER_OWNER_LABEL_TAG),
         style = RaftTheme.typography.caption,
         color = RaftTheme.colors.foregroundHint,
@@ -73,8 +89,8 @@ internal fun RaftComputerOwnerLine(owner: RaftComputerCreatorModel?, modifier: M
 
 /**
  * The Computer page's Owner row value (web `ComputerOwnerField`): the owner (opening their profile)
- * or "Public (no owner)", then Transfer owner and / or Make it mine as the viewer may. Call it
- * inside a flow row (the Owner fact's value).
+ * or [raftComputerNoOwnerLabelRes], then Transfer owner and / or Make it mine as the viewer may.
+ * Call it inside a flow row (the Owner fact's value).
  */
 @Composable
 internal fun RaftComputerOwnerField(
@@ -85,6 +101,7 @@ internal fun RaftComputerOwnerField(
     onOpenOwner: (RaftComputerCreatorModel) -> Unit,
     onTransfer: () -> Unit,
     onClaim: () -> Unit,
+    hasAllowedUsersList: Boolean = false,
 ) {
     // Web: one wrapping line (`flex flex-wrap items-center gap-2`): the owner, then the buttons.
     // Emitted straight into the caller's flow (the description list's value row).
@@ -94,7 +111,7 @@ internal fun RaftComputerOwnerField(
         }
     } else {
         RaftText(
-            stringResource(Res.string.settings_computers_owner_public),
+            stringResource(raftComputerNoOwnerLabelRes(hasAllowedUsersList)),
             modifier = Modifier.testTag(RAFT_COMPUTER_OWNER_PUBLIC_TAG),
             style = RaftTheme.typography.callout,
             color = RaftTheme.colors.foregroundHint,
@@ -120,11 +137,12 @@ internal fun RaftComputerOwnerField(
 private enum class RaftTransferOwnerChoice { Person, Public }
 
 /**
- * Web `TransferComputerOwnerDialog`: hand the Computer to another person in the server, or make it
- * Public (only when it has an owner). The people are [candidates] ([raftComputerOwnerCandidates]),
- * searched by name. The banner says what does not move with it: the sign-ins and git credentials on
- * the machine. [onTransfer] gets the new owner's id, or null for Public; a failed save keeps the
- * dialog open with [failed].
+ * Web `TransferComputerOwnerDialog`: hand the Computer to another person in the server, or remove
+ * its owner / make it Public (only when it has an owner; while a list limits it, removing its
+ * owner says "No owner" / "Remove owner" rather than "Public" / "Make public", slock #20374). The
+ * people are [candidates] ([raftComputerOwnerCandidates]), searched by name. The banner says what
+ * does not move with it: the sign-ins and git credentials on the machine. [onTransfer] gets the
+ * new owner's id, or null for no owner; a failed save keeps the dialog open with [failed].
  */
 @Composable
 internal fun RaftTransferComputerOwnerDialog(
@@ -135,6 +153,7 @@ internal fun RaftTransferComputerOwnerDialog(
     failed: Boolean,
     onTransfer: (String?) -> Unit,
     onDismiss: () -> Unit,
+    hasAllowedUsersList: Boolean = false,
 ) {
     var choice by rememberSaveable { mutableStateOf(RaftTransferOwnerChoice.Person) }
     var personId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -142,11 +161,22 @@ internal fun RaftTransferComputerOwnerDialog(
     val hasOwner = !ownerUserId.isNullOrBlank()
     val ready = if (choice == RaftTransferOwnerChoice.Public) hasOwner else personId != null
     val matching = remember(candidates, query) { raftComputerOwnerCandidatesMatching(candidates, query) }
+    val noOwnerConfirmRes =
+        if (hasAllowedUsersList) {
+            Res.string.settings_computers_owner_dialog_no_owner_confirm
+        } else {
+            Res.string.settings_computers_owner_dialog_public_confirm
+        }
     RaftDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = stringResource(Res.string.settings_computers_owner_dialog_title),
         modifier = Modifier.testTag(RAFT_TRANSFER_OWNER_DIALOG_TAG),
-        description = stringResource(Res.string.settings_computers_owner_dialog_description, computerName),
+        description =
+            if (hasAllowedUsersList) {
+                computerName
+            } else {
+                stringResource(Res.string.settings_computers_owner_dialog_description, computerName)
+            },
         dismissOnClickOutside = !saving,
         closeLabel = stringResource(Res.string.common_close),
         footer = {
@@ -161,7 +191,7 @@ internal fun RaftTransferComputerOwnerDialog(
                 text =
                     stringResource(
                         if (choice == RaftTransferOwnerChoice.Public) {
-                            Res.string.settings_computers_owner_dialog_public_confirm
+                            noOwnerConfirmRes
                         } else {
                             Res.string.settings_computers_owner_dialog_transfer_confirm
                         }
@@ -187,7 +217,7 @@ internal fun RaftTransferComputerOwnerDialog(
                     enabled = !saving,
                 )
                 RaftRadioRow(
-                    label = stringResource(Res.string.settings_computers_owner_dialog_choice_public),
+                    label = stringResource(raftComputerNoOwnerLabelRes(hasAllowedUsersList)),
                     selected = choice == RaftTransferOwnerChoice.Public,
                     onClick = { choice = RaftTransferOwnerChoice.Public },
                     enabled = hasOwner && !saving,

@@ -1,13 +1,18 @@
 package build.raft.app
 
+import build.raft.app.data.ScreenLoadState
 import build.raft.app.data.SettingsComputerCreatorSnapshot
+import build.raft.app.data.SettingsComputerDetailSnapshot
 import build.raft.app.data.SettingsComputerSnapshot
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** Computer owner v1 on the Computers pages (web ComputerOwnerLabel / TransferComputerOwnerDialog, slock #13344). */
 class RaftComputerOwnerModelTest {
@@ -46,6 +51,33 @@ class RaftComputerOwnerModelTest {
         )
         // Public: nobody is excluded as the owner.
         assertEquals(listOf("user-1", "user-2", "user-5"), raftComputerOwnerCandidates(members, null, null).map { it.id })
+    }
+
+    @Test
+    fun allowedUserIdsMarksRowAndDetailModelsIncludingEmptyList() {
+        assertFalse(computer.copy(allowedUserIds = null).toRaftComputerRow().hasAllowedUsersList)
+        assertTrue(computer.copy(allowedUserIds = emptyList()).toRaftComputerRow().hasAllowedUsersList)
+        assertTrue(computer.copy(allowedUserIds = listOf("user-9")).toRaftComputerRow().hasAllowedUsersList)
+
+        val detailModel =
+            assertIs<RaftComputerDetailModel.Content>(
+                raftComputerDetailModel(
+                    state =
+                        ScreenLoadState.Content(
+                            SettingsComputerDetailSnapshot(
+                                computer = computer.copy(allowedUserIds = emptyList()),
+                                workspaces = emptyList(),
+                                agents = emptyList(),
+                                sections = emptyList(),
+                            )
+                        ),
+                    machineId = computer.id,
+                    targetServerId = null,
+                    currentServerId = "server-1",
+                )
+            )
+        assertTrue(detailModel.hasAllowedUsersList)
+        assertTrue(detailModel.computer.hasAllowedUsersList)
     }
 
     private fun human(id: String, name: String, handle: String = name.lowercase(), role: String, status: String = "active") =

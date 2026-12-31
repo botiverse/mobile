@@ -5896,6 +5896,7 @@
     <string name="settings_computers_label_owner">소유자</string>
     <string name="settings_computers_owner_rack_label">소유자: %1$s</string>
     <string name="settings_computers_owner_public">공개(소유자 없음)</string>
+    <string name="settings_computers_owner_none">소유자 없음</string>
     <string name="settings_computers_owner_transfer">소유자 넘기기</string>
     <string name="settings_computers_owner_make_mine">내 것으로 하기</string>
     <string name="settings_computers_owner_make_mine_failed">이 컴퓨터를 내 것으로 하지 못했어요. 다시 시도해 주세요.</string>
@@ -5908,7 +5909,6 @@
     <string name="settings_computers_owner_dialog_title">소유자 넘기기</string>
     <string name="settings_computers_owner_dialog_description">Raft는 %1$s의 소유자로 한 사람을 기록해요. 누구로 할지 고르거나, 소유자 없이 공개로 두세요.</string>
     <string name="settings_computers_owner_dialog_choice_person">이 서버의 멤버</string>
-    <string name="settings_computers_owner_dialog_choice_public">공개(소유자 없음)</string>
     <string name="settings_computers_owner_dialog_person_label">멤버</string>
     <string name="settings_computers_owner_dialog_person_placeholder">이름으로 멤버 검색</string>
     <string name="settings_computers_owner_dialog_no_match">일치하는 멤버가 없어요</string>
@@ -5916,6 +5916,7 @@
     <string name="settings_computers_owner_dialog_credentials">이 컴퓨터의 Claude, Codex 로그인과 git 자격 증명은 이 컴퓨터에 로그인한 사람의 것으로 그대로 남아요. 넘기면 Raft에 기록된 소유자만 바뀌어요.</string>
     <string name="settings_computers_owner_dialog_transfer_confirm">넘기기</string>
     <string name="settings_computers_owner_dialog_public_confirm">공개로 하기</string>
+    <string name="settings_computers_owner_dialog_no_owner_confirm">소유자 해제</string>
     <string name="settings_computers_owner_dialog_saving">저장 중…</string>
     <string name="settings_computers_owner_dialog_failed">소유자가 바뀌지 않았어요. 다시 시도해 주세요.</string>
     <string name="settings_computers_worker_runtimes_title">Worker용 런타임</string>
@@ -5923,6 +5924,7 @@
     <string name="settings_computers_worker_runtimes_none">이 Computer가 아직 런타임을 보고하지 않았습니다.</string>
     <string name="settings_computers_worker_runtimes_change_by_owner">이 Computer의 소유자인 @%1$s 또는 서버 소유자나 관리자가 변경할 수 있습니다.</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">이 Computer는 공개 상태입니다. 이 서버의 모든 멤버가 변경할 수 있습니다.</string>
+    <string name="settings_computers_worker_runtimes_change_by_connector">이 컴퓨터에는 소유자가 없어요. 이 컴퓨터를 연결한 사람 또는 서버 소유자나 관리자가 변경할 수 있어요.</string>
     <string name="settings_computers_worker_runtimes_save_failed">Worker용 %1$s 설정을 변경하지 못했어요. 다시 시도해 주세요.</string>
     <string name="settings_computers_handover_button">넘기기</string>
     <string name="settings_computers_handover_dialog_title">이 컴퓨터 넘기기</string>

@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
@@ -476,6 +477,104 @@ class SharedComputersStoreTest {
         assertEquals(listOf("codex"), updated.workerRuntimesTurnedOn)
         assertEquals(true, updated.canChangeWorkerRuntimes)
         assertEquals("any_member", updated.workerRuntimesChangeBy)
+    }
+
+    @Test
+    fun allowedUserIdsAndConnectorOrAdminSurviveDurableRoundTripAndLiveSyncUpdates() = runBlocking {
+        val durableRows = linkedMapOf<String, String>()
+        val durableStorage =
+            object : RaftDurableRowStorage {
+                override suspend fun read(id: String): String? = durableRows[id]
+                override suspend fun write(id: String, value: String) {
+                    durableRows[id] = value
+                }
+                override suspend fun delete(id: String) {
+                    durableRows.remove(id)
+                }
+                override suspend fun ids(): List<String> = durableRows.keys.toList()
+            }
+        val durableStore =
+            RaftKeyedDurableSnapshotStore(
+                storage = durableStorage,
+                serializer = RaftComputersDurableRecord.serializer(),
+                label = "test_computers_allowed_users",
+                maxRows = 16,
+            )
+        val api = ControlledComputersApi()
+        api.enqueue(
+            HomeNetworkResponse(
+                code = 200,
+                bodyText =
+                    """{"machines":[{"id":"machine-1","name":"Limited Box","status":"online","isComputer":true,"runtimes":["claude","codex"],"allowedUserIds":[],"workerRuntimesTurnedOn":[],"canChangeWorkerRuntimes":false,"workerRuntimesChangeBy":"connector_or_admin"}]}"""
+            )
+        )
+        val store =
+            SharedComputersStore(
+                computersApiClient = RaftComputersApiClient(api),
+                scope = this@runBlocking,
+                durableStore = durableStore,
+            )
+        store.ensureComputerPickerForServer("server-1")
+
+        val loaded = store.currentSettingsComputerSnapshot("server-1", "machine-1")!!
+        assertEquals(emptyList(), loaded.allowedUserIds)
+        assertTrue(loaded.hasAllowedUsersList)
+        assertEquals("connector_or_admin", loaded.workerRuntimesChangeBy)
+
+        val migrationLoaded = store.migrationComputersFlow("server-1").first().single()
+        assertTrue(migrationLoaded.isPublic)
+        assertTrue(migrationLoaded.hasAllowedUsersList)
+
+        // Cold-cache restore from durable storage preserves empty allowedUserIds and connector_or_admin.
+        val restoredApi = ControlledComputersApi()
+        val pendingRefresh = restoredApi.enqueuePending()
+        val restoredStore =
+            SharedComputersStore(
+                computersApiClient = RaftComputersApiClient(restoredApi),
+                scope = this@runBlocking,
+                durableStore = durableStore,
+            )
+        val refreshJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            restoredStore.ensureComputerPickerForServer("server-1")
+        }
+        yield()
+        val coldSnapshot = restoredStore.currentSettingsComputerSnapshot("server-1", "machine-1")!!
+        assertEquals(emptyList(), coldSnapshot.allowedUserIds)
+        assertTrue(coldSnapshot.hasAllowedUsersList)
+        assertEquals("connector_or_admin", coldSnapshot.workerRuntimesChangeBy)
+        pendingRefresh.complete(
+            HomeNetworkResponse(
+                code = 200,
+                bodyText =
+                    """{"machines":[{"id":"machine-1","name":"Limited Box","status":"online","isComputer":true,"runtimes":["claude","codex"],"allowedUserIds":[],"workerRuntimesTurnedOn":[],"canChangeWorkerRuntimes":false,"workerRuntimesChangeBy":"connector_or_admin"}]}"""
+            )
+        )
+        refreshJob.join()
+
+        // Incremental sync updates allowedUserIds live and clears it when placement switches back to everyone.
+        val syncPopulated =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"machine-1","name":"Limited Box","status":"online","isComputer":true,"runtimes":["claude","codex"],"allowedUserIds":["u-1"]}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        assertTrue(store.applySyncedMachineRows("server-1", upserts = listOf(syncPopulated), deletes = emptySet()))
+        assertEquals(listOf("u-1"), store.currentSettingsComputerSnapshot("server-1", "machine-1")?.allowedUserIds)
+        assertEquals("connector_or_admin", store.currentSettingsComputerSnapshot("server-1", "machine-1")?.workerRuntimesChangeBy)
+
+        val syncEveryone =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"machine-1","name":"Limited Box","status":"online","isComputer":true,"runtimes":["claude","codex"]}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        assertTrue(store.applySyncedMachineRows("server-1", upserts = listOf(syncEveryone), deletes = emptySet()))
+        val cleared = store.currentSettingsComputerSnapshot("server-1", "machine-1")!!
+        assertNull(cleared.allowedUserIds)
+        assertFalse(cleared.hasAllowedUsersList)
+        val migrationCleared = store.migrationComputersFlow("server-1").first().single()
+        assertTrue(migrationCleared.isPublic)
+        assertFalse(migrationCleared.hasAllowedUsersList)
     }
 
     @Test

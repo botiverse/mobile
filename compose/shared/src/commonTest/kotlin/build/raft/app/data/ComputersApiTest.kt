@@ -670,6 +670,10 @@ class ComputersApiTest {
               {"id":"m-legacy","name":"Older Server","status":"online","isComputer":true,"runtimes":["claude"]},
               {"id":"m-public","name":"Public Box","status":"online","isComputer":true,"runtimes":["claude","codex"],
                "workerRuntimesTurnedOn":[],"canChangeWorkerRuntimes":true,"workerRuntimesChangeBy":"any_member"},
+              {"id":"m-connector","name":"Connector Box","status":"online","isComputer":true,"runtimes":["claude","codex"],
+               "workerRuntimesTurnedOn":[],"canChangeWorkerRuntimes":false,"workerRuntimesChangeBy":"connector_or_admin"},
+              {"id":"m-unknown","name":"Unknown ChangeBy Box","status":"online","isComputer":true,"runtimes":["claude"],
+               "workerRuntimesTurnedOn":[],"canChangeWorkerRuntimes":false,"workerRuntimesChangeBy":"future_mode"},
               {"id":"m-owned","name":"Owned Box","status":"online","isComputer":true,"runtimes":["claude","codex"],
                "workerRuntimesTurnedOn":["codex","pi"],"canChangeWorkerRuntimes":false,"workerRuntimesChangeBy":"owner_or_admin"}
             ]}
@@ -689,6 +693,14 @@ class ComputersApiTest {
         assertEquals(true, publicMachine.canChangeWorkerRuntimes)
         assertEquals("any_member", publicMachine.workerRuntimesChangeBy)
 
+        val connectorMachine = listed.getValue("m-connector").toSettingsComputerSnapshot()
+        assertEquals(emptyList(), connectorMachine.workerRuntimesTurnedOn)
+        assertEquals(false, connectorMachine.canChangeWorkerRuntimes)
+        assertEquals("connector_or_admin", connectorMachine.workerRuntimesChangeBy)
+
+        val unknownChangeByMachine = listed.getValue("m-unknown").toSettingsComputerSnapshot()
+        assertNull(unknownChangeByMachine.workerRuntimesChangeBy)
+
         val ownedMachine = listed.getValue("m-owned").toSettingsComputerSnapshot()
         assertEquals(listOf("codex", "pi"), ownedMachine.workerRuntimesTurnedOn)
         assertEquals(false, ownedMachine.canChangeWorkerRuntimes)
@@ -700,7 +712,7 @@ class ComputersApiTest {
             HomeNetworkResponse(
                 code = 200,
                 bodyText =
-                    """{"machine":{"id":"m-public","name":"Public Box","status":"online","isComputer":true,"runtimes":["claude","codex"],"workerRuntimesTurnedOn":["codex","pi"],"canChangeWorkerRuntimes":true,"workerRuntimesChangeBy":"any_member"}}"""
+                    """{"machine":{"id":"m-public","name":"Public Box","status":"online","isComputer":true,"runtimes":["claude","codex"],"workerRuntimesTurnedOn":["codex","pi"],"canChangeWorkerRuntimes":true,"workerRuntimesChangeBy":"connector_or_admin"}}"""
             )
         val networkClient =
             object : RaftNetworkClient {
@@ -727,6 +739,7 @@ class ComputersApiTest {
             captured.single()
         )
         assertEquals(listOf("codex", "pi"), saved.machine?.workerRuntimesTurnedOn)
+        assertEquals("connector_or_admin", saved.machine?.workerRuntimesChangeBy)
 
         val forbiddenTraceId = "abcdef0123456789abcdef0123456789"
         nextResponse =
@@ -785,6 +798,66 @@ class ComputersApiTest {
         assertEquals("server_unavailable", serverFailure.error.code)
         assertEquals(true, serverFailure.error.retryable)
         assertNull(serverFailure.error.serverMessage)
+    }
+
+    @Test
+    fun allowedUserIdsPreservesNullVsEmptyListVsPopulatedListAcrossListSyncAndSettingsParser() = runPortableCoroutineTest {
+        val listBody =
+            """
+            {"machines":[
+              {"id":"m-open","name":"Open Box","status":"online","isComputer":true,"runtimes":["claude"]},
+              {"id":"m-empty-list","name":"Empty List Box","status":"online","isComputer":true,"runtimes":["claude"],"allowedUserIds":[]},
+              {"id":"m-listed","name":"Listed Box","status":"online","isComputer":true,"runtimes":["claude"],"allowedUserIds":["u-1"," u-2 ","u-1",""]}
+            ]}
+            """.trimIndent()
+        val listed =
+            assertIs<DataResult.Content<ComputerListSummary>>(
+                RaftComputersApiClient(RecordingComputersApi(machinesBody = listBody)).machines(ServerId("server-1"))
+            ).data.machines.associateBy { it.id }
+
+        val open = listed.getValue("m-open").toSettingsComputerSnapshot()
+        assertNull(open.allowedUserIds)
+        assertEquals(false, open.hasAllowedUsersList)
+
+        val emptyListMachine = listed.getValue("m-empty-list").toSettingsComputerSnapshot()
+        assertEquals(emptyList(), emptyListMachine.allowedUserIds)
+        assertEquals(true, emptyListMachine.hasAllowedUsersList)
+
+        val listedMachine = listed.getValue("m-listed").toSettingsComputerSnapshot()
+        assertEquals(listOf("u-1", "u-2"), listedMachine.allowedUserIds)
+        assertEquals(true, listedMachine.hasAllowedUsersList)
+
+        // Incremental sync rows preserve absent vs empty array vs populated list.
+        val syncOpen =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"m-open","name":"Open Box","status":"online","isComputer":true}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        assertNull(syncOpen.allowedUserIds)
+
+        val syncEmpty =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"m-empty-list","name":"Empty List Box","status":"online","isComputer":true,"allowedUserIds":[]}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        assertEquals(emptyList(), syncEmpty.allowedUserIds)
+
+        val syncPopulated =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"m-listed","name":"Listed Box","status":"online","isComputer":true,"allowedUserIds":["u-1"]}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        assertEquals(listOf("u-1"), syncPopulated.allowedUserIds)
+
+        // Fallback SettingsParser preserves the same null vs empty vs populated distinction.
+        val settingsParsed = requireNotNull(parseSharedSettingsComputers(listBody)).computers.associateBy { it.id }
+        assertEquals(false, settingsParsed.getValue("m-open").hasAllowedUsersList)
+        assertEquals(emptyList(), settingsParsed.getValue("m-empty-list").allowedUserIds)
+        assertEquals(true, settingsParsed.getValue("m-empty-list").hasAllowedUsersList)
+        assertEquals(listOf("u-1", "u-2"), settingsParsed.getValue("m-listed").allowedUserIds)
     }
 
     @Test

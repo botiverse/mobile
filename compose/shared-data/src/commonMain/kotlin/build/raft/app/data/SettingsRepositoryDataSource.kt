@@ -3491,6 +3491,7 @@ private fun List<SettingsComputerAgentSnapshot>.enrichWithMembers(
         voiceWorker = voiceWorker,
         codexRealtimeVoice = codexRealtimeVoice,
         cloudState = cloudState,
+        allowedUserIds = allowedUserIds,
         canPlaceAgents = canPlaceAgents
     )
 

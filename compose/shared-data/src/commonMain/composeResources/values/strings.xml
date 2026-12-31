@@ -6118,6 +6118,7 @@
     <string name="settings_computers_label_owner">Owner</string>
     <string name="settings_computers_owner_rack_label">Owner: %1$s</string>
     <string name="settings_computers_owner_public">Public (no owner)</string>
+    <string name="settings_computers_owner_none">No owner</string>
     <string name="settings_computers_owner_transfer">Transfer owner</string>
     <string name="settings_computers_owner_make_mine">Make it mine</string>
     <string name="settings_computers_owner_make_mine_failed">Couldn’t make this computer yours. Try again.</string>
@@ -6130,7 +6131,6 @@
     <string name="settings_computers_owner_dialog_title">Transfer owner</string>
     <string name="settings_computers_owner_dialog_description">Raft records one person as the owner of %1$s. Choose who, or make it Public with no owner.</string>
     <string name="settings_computers_owner_dialog_choice_person">A person in this server</string>
-    <string name="settings_computers_owner_dialog_choice_public">Public (no owner)</string>
     <string name="settings_computers_owner_dialog_person_label">Person</string>
     <string name="settings_computers_owner_dialog_person_placeholder">Search members by name</string>
     <string name="settings_computers_owner_dialog_no_match">No one matches</string>
@@ -6138,6 +6138,7 @@
     <string name="settings_computers_owner_dialog_credentials">Claude and Codex logins and git credentials on this computer stay those of whoever is signed in on it. Transferring only changes who Raft records as its owner.</string>
     <string name="settings_computers_owner_dialog_transfer_confirm">Transfer</string>
     <string name="settings_computers_owner_dialog_public_confirm">Make public</string>
+    <string name="settings_computers_owner_dialog_no_owner_confirm">Remove owner</string>
     <string name="settings_computers_owner_dialog_saving">Saving…</string>
     <string name="settings_computers_owner_dialog_failed">The owner wasn’t changed. Try again.</string>
     <string name="settings_computers_worker_runtimes_title">Runtimes for Workers</string>
@@ -6145,6 +6146,7 @@
     <string name="settings_computers_worker_runtimes_none">This Computer reports no runtimes yet.</string>
     <string name="settings_computers_worker_runtimes_change_by_owner">@%1$s, this Computer’s owner, or a server owner or admin can change this.</string>
     <string name="settings_computers_worker_runtimes_change_by_any_member">This Computer is Public: any member of this server can change this.</string>
+    <string name="settings_computers_worker_runtimes_change_by_connector">This Computer has no owner: whoever attached it, or a server owner or admin, can change this.</string>
     <string name="settings_computers_worker_runtimes_save_failed">Couldn’t change %1$s for Workers. Try again.</string>
     <string name="settings_computers_handover_button">Hand over</string>
     <string name="settings_computers_handover_dialog_title">Hand over this Computer</string>

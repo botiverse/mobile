@@ -45,7 +45,7 @@ class ComputerWorkerRuntimesUiTest {
         runtimes: List<String> = listOf("claude", "codex"),
         workerRuntimesTurnedOn: List<String>? = emptyList(),
         canChangeWorkerRuntimes: Boolean = true,
-        workerRuntimesChangeBy: String? = "any_member",
+        workerRuntimesChangeBy: String? = "connector_or_admin",
         ownerUserId: String? = null,
         owner: SettingsComputerCreatorSnapshot? = null,
     ) = SettingsComputerSnapshot(
@@ -127,7 +127,9 @@ class ComputerWorkerRuntimesUiTest {
         onNodeWithText(
             "Workers can always use their agent’s own runtime. Turn on another runtime to let Workers of agents on this Computer use it too: they run on this Computer’s sign-in and quota for it."
         ).assertIsDisplayed()
-        onNodeWithText("This Computer is Public: any member of this server can change this.").assertIsDisplayed()
+        onNodeWithText(
+            "This Computer has no owner: whoever attached it, or a server owner or admin, can change this."
+        ).assertIsDisplayed()
 
         val codexSwitch = onNodeWithTag(raftWorkerRuntimeSwitchTag("codex"))
         codexSwitch.assertIsDisplayed().assertIsEnabled().assertIsOff()
@@ -187,6 +189,59 @@ class ComputerWorkerRuntimesUiTest {
         onNodeWithTag(raftWorkerRuntimeSwitchTag("claude")).assertIsNotEnabled().assertIsOff()
         onNodeWithText("@alice, this Computer’s owner, or a server owner or admin can change this.").assertIsDisplayed()
         onNodeWithTag(RAFT_COMPUTER_WORKER_RUNTIMES_MAKE_MINE_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    fun ownerlessComputerSomeoneElseAttachedDisablesSwitchesAndSaysConnectorOrAdmin() = runRobolectricComposeUiTest {
+        showDetail(
+            detail(
+                computer(
+                    workerRuntimesTurnedOn = listOf("codex"),
+                    canChangeWorkerRuntimes = false,
+                    workerRuntimesChangeBy = "connector_or_admin",
+                ),
+                canClaimOwner = false,
+            )
+        )
+
+        onNodeWithTag(raftWorkerRuntimeSwitchTag("codex")).assertIsNotEnabled().assertIsOn()
+        onNodeWithTag(raftWorkerRuntimeSwitchTag("claude")).assertIsNotEnabled().assertIsOff()
+        onNodeWithText(
+            "This Computer has no owner: whoever attached it, or a server owner or admin, can change this."
+        ).assertIsDisplayed()
+        onNodeWithTag(RAFT_COMPUTER_WORKER_RUNTIMES_MAKE_MINE_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    fun legacyAnyMemberWorkerRuntimesChangeByShowsLegacyCopy() = runRobolectricComposeUiTest {
+        showDetail(
+            detail(
+                computer(
+                    workerRuntimesTurnedOn = emptyList(),
+                    canChangeWorkerRuntimes = true,
+                    workerRuntimesChangeBy = "any_member",
+                ),
+            )
+        )
+
+        onNodeWithText("This Computer is Public: any member of this server can change this.").assertIsDisplayed()
+    }
+
+    @Test
+    fun absentWorkerRuntimesChangeByFallsBackToConnectorCopy() = runRobolectricComposeUiTest {
+        showDetail(
+            detail(
+                computer(
+                    workerRuntimesTurnedOn = emptyList(),
+                    canChangeWorkerRuntimes = false,
+                    workerRuntimesChangeBy = null,
+                ),
+            )
+        )
+
+        onNodeWithText(
+            "This Computer has no owner: whoever attached it, or a server owner or admin, can change this."
+        ).assertIsDisplayed()
     }
 
     @Test

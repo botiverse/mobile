@@ -567,7 +567,9 @@ class AgentMigrationTargetListUiTest {
             val targets =
                 listOf(
                     AgentMigrationComputer(id = "m-pi", name = "My Public Pi", isComputer = true, online = true, mine = true, isPublic = true, runtimes = listOf("pi")),
+                    AgentMigrationComputer(id = "m-listed", name = "My Listed Pi", isComputer = true, online = true, mine = true, isPublic = true, hasAllowedUsersList = true, runtimes = listOf("pi")),
                     AgentMigrationComputer(id = "m-both", name = "Other Public Both", isComputer = true, online = true, mine = false, isPublic = true, ownerName = null, runtimes = listOf("pi", "pi-sdk")),
+                    AgentMigrationComputer(id = "m-other-listed", name = "Other Listed Pi", isComputer = true, online = true, mine = false, isPublic = true, hasAllowedUsersList = true, ownerName = null, runtimes = listOf("pi")),
                     AgentMigrationComputer(id = "m-sdk", name = "SDK Box", isComputer = true, online = true, mine = false, ownerName = "Tao", runtimes = listOf("pi-sdk")),
                     AgentMigrationComputer(id = "m-multi", name = "Multi Box", isComputer = true, online = true, mine = false, ownerName = "Lin", runtimes = listOf("claude", "codex", "gemini", "opencode", "cursor")),
                 )
@@ -597,9 +599,11 @@ class AgentMigrationTargetListUiTest {
             }
             waitForIdle()
 
-            // Public computers show "Public (no owner)" in either Your computers or Other people's computers.
+            // Public computers show "Public (no owner)", while Computers limited to an allowed-users list show "No owner" (slock #20374).
             onNodeWithTag(AgentMigrationTargetTestTags.owner("m-pi"), useUnmergedTree = true).assertTextEquals("Public (no owner)")
+            onNodeWithTag(AgentMigrationTargetTestTags.owner("m-listed"), useUnmergedTree = true).assertTextEquals("No owner")
             onNodeWithTag(AgentMigrationTargetTestTags.owner("m-both"), useUnmergedTree = true).assertTextEquals("Public (no owner)")
+            onNodeWithTag(AgentMigrationTargetTestTags.owner("m-other-listed"), useUnmergedTree = true).assertTextEquals("No owner")
             onNodeWithTag(AgentMigrationTargetTestTags.owner("m-sdk"), useUnmergedTree = true).assertTextEquals("Tao")
             // Filter is off by default: Multi Box (no pi/pi-sdk) is listed disabled, and Cloud is offered.
             onNodeWithText("Multi Box").assertExists().assertIsNotEnabled()

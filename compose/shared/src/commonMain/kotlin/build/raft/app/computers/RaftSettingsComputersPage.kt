@@ -1616,8 +1616,12 @@ private fun RaftComputerRackCard(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
-        // Computer owner v1 (web ComputerOwnerLabel): "Owner: <name>" or "Public (no owner)".
-        RaftComputerOwnerLine(row.owner, Modifier.padding(start = RaftComputerCardIconSize + RaftComputerCardTitleGap, top = 2.dp))
+        // Computer owner v1 (web ComputerOwnerLabel): "Owner: <name>", "Public (no owner)", or "No owner".
+        RaftComputerOwnerLine(
+            owner = row.owner,
+            modifier = Modifier.padding(start = RaftComputerCardIconSize + RaftComputerCardTitleGap, top = 2.dp),
+            hasAllowedUsersList = row.hasAllowedUsersList,
+        )
         Spacer(Modifier.height(12.dp))
         RaftComputerAgentStripRow(agents, dimmed = !row.present, agentStatusResolver = agentStatusResolver, onOpenAgent = onOpenAgent)
         // Online only: an offline computer's meters would be old (web `liveDiskStatus`), and it
@@ -2025,7 +2029,11 @@ private fun RaftComputerRackBlock(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            RaftComputerOwnerLine(row.owner, Modifier.padding(top = 4.dp))
+            RaftComputerOwnerLine(
+                owner = row.owner,
+                modifier = Modifier.padding(top = 4.dp),
+                hasAllowedUsersList = row.hasAllowedUsersList,
+            )
             if (agents.isNotEmpty()) {
                 RaftComputerAgentStripRow(
                     agents,
@@ -4285,6 +4293,7 @@ private fun RaftComputerDetailBody(
                                         onIntent(SharedSettingsIntent.SetComputerOwner(SettingsComputerOwnerRequest(machineId, me)))
                                     }
                                 },
+                                hasAllowedUsersList = model.hasAllowedUsersList,
                             )
                         }
                     }
@@ -4416,6 +4425,7 @@ private fun RaftComputerDetailBody(
                 onIntent(SharedSettingsIntent.SetComputerOwner(SettingsComputerOwnerRequest(machineId, next)))
             },
             onDismiss = { transferOwnerOpen = false },
+            hasAllowedUsersList = model.hasAllowedUsersList,
         )
     }
     if (bulk != null && bulkActions != null) {
