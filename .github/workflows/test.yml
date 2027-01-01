@@ -1790,8 +1790,10 @@ jobs:
         if: ${{ failure() && needs.plan.outputs.run_ios_tests == 'true' }}
         timeout-minutes: 3
         run: |
+          echo "[cleanup] stopping leftover xctest_retry_on_runner_hang and xcodebuild"
           pkill -9 -f '[x]ctest_retry_on_runner_hang' || true
           pkill -9 -x xcodebuild || true
+          echo "[cleanup] shutting down simulators (20s cap)"
           python3 - <<'PY' || true
           import os, signal, subprocess
           proc = subprocess.Popen(["xcrun", "simctl", "shutdown", "all"], start_new_session=True)
@@ -1802,10 +1804,20 @@ jobs:
                   os.killpg(proc.pid, signal.SIGKILL)
               except ProcessLookupError:
                   pass
-              proc.wait()
+              except PermissionError:
+                  try:
+                      proc.kill()
+                  except (ProcessLookupError, PermissionError):
+                      pass
+              try:
+                  proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  pass
           PY
+          echo "[cleanup] killing Simulator and CoreSimulatorService"
           killall -9 Simulator com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
           sleep 2
+          echo "[cleanup] done"
 
       # compose/shared/src/iosTest used to be compiled only. Run the iOS-specific classes
       # (*IosTest / *IosSmokeTest) on a simulator; commonTest already runs on the JVM in the

@@ -39,21 +39,36 @@ grace = min(5.0, max(0.5, timeout / 2.0))
 proc = subprocess.Popen(cmd, start_new_session=True)
 
 
+def signal_process_group(sig):
+    try:
+        os.killpg(proc.pid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # macOS can return EPERM for killpg if any member of the process group
+        # cannot be signaled (e.g. a zombie or helper spawned by xcodebuild /
+        # CoreSimulator, run 53177411016). Fall back to signaling the direct child
+        # so the timeout still tears down the attempt and returns 124 for retry.
+        try:
+            proc.send_signal(sig)
+            return True
+        except (ProcessLookupError, PermissionError):
+            return False
+
+
 def kill_group():
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    try:
-        proc.wait(timeout=grace)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-    proc.wait()
+    if signal_process_group(signal.SIGTERM):
+        try:
+            proc.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    if signal_process_group(signal.SIGKILL):
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def on_signal(signum, _frame):
