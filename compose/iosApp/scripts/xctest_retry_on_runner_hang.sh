@@ -3,14 +3,19 @@
 # Retries once after resetting the simulator when attempt 1 either:
 #   - fails with "The test runner hung before establishing connection" (hosted-runner flake:
 #     runs 45059027125, 45101806901 and others passed unchanged on a plain rerun), or
-#   - stalls silently past XCTEST_ATTEMPT_TIMEOUT_SECONDS (default 1080 s = 18 min, leaving room
-#     for a full CoreSimulator reset and a second attempt inside the 35-min step timeout;
-#     run 52581167166 attempt 2 hung with zero output until the step timeout).
+#   - stalls past XCTEST_ATTEMPT_TIMEOUT_SECONDS (default 1080 s = 18 min, leaving room for a
+#     full CoreSimulator reset and a second attempt inside the 42-min step timeout;
+#     run 52581167166 attempt 2 hung with zero output until the step timeout), EXCEPT when
+#     the attempt-1 log already recorded a completed failing test suite ("Test Suite 'All tests'
+#     failed" / "Test Suite '*.xctest' failed", run 53177411016 attempt 2: xcodebuild hung on
+#     teardown after 267 tests finished with 1 failure — in that case exit 1 without retrying
+#     so the failure log stays intact at LOG).
 # Any other failure, or a second hang/timeout, returns xcodebuild's status unchanged.
 #
 # usage: xctest_retry_on_runner_hang.sh LOG BUNDLE DEVICE_ID -- xcodebuild ... test
 set -uo pipefail
 
+script_dir="$(cd "$(dirname "$0")" && pwd)"
 log=$1
 bundle=$2
 device_id=$3
@@ -23,6 +28,8 @@ attempt_timeout="${XCTEST_ATTEMPT_TIMEOUT_SECONDS:-1080}"
 simctl_timeout="${XCTEST_SIMCTL_TIMEOUT_SECONDS:-20}"
 boot_timeout="${XCTEST_BOOT_TIMEOUT_SECONDS:-60}"
 reset_sleep="${XCTEST_SIMULATOR_RESET_SLEEP_SECONDS:-2}"
+
+rm -f "$log.attempt1"
 
 run_bounded() {
   local seconds=$1
@@ -110,6 +117,12 @@ attempt() {
   run_bounded "$attempt_timeout" "$@" > "$log" 2>&1
 }
 
+print_attempt_failures() {
+  if [ -s "$log" ] && [ -f "$script_dir/print_xctest_failures.py" ]; then
+    python3 "$script_dir/print_xctest_failures.py" "$log" >&2 || true
+  fi
+}
+
 attempt "$@"
 status=$?
 if [ "$status" -eq 0 ]; then
@@ -117,8 +130,13 @@ if [ "$status" -eq 0 ]; then
 fi
 
 if [ "$status" -eq 124 ]; then
+  if [ -s "$log" ] && grep -Eq "Test Suite 'All tests' failed|Test Suite '[^']+\.xctest' failed" "$log"; then
+    echo "::error::XCTest attempt 1 timed out after ${attempt_timeout}s after recording test suite failure(s); failing without retry so the failure log is preserved." >&2
+    exit 1
+  fi
   echo "::warning::XCTest attempt 1 timed out after ${attempt_timeout}s (likely wedged CoreSimulator); resetting CoreSimulator and running the tests once more." >&2
   if [ -s "$log" ]; then
+    print_attempt_failures
     echo "--- attempt 1 log tail ---" >&2
     tail -n 40 "$log" >&2 || true
   fi
