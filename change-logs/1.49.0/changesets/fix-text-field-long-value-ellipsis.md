@@ -2,6 +2,7 @@
 type: fixed
 area: ui
 platforms: [android, ios, desktop]
+pull_request: 7308
 ---
 
 ## zh-CN

@@ -242,8 +242,6 @@ fun TextFieldLongValueGallery() {
         )
         Caption("A password")
         RaftTextField(model, {}, visualTransformation = PasswordVisualTransformation())
-        Caption("Chinese")
-        RaftTextField("这个频道用来讨论设计系统里所有输入框的长文本截断规则和例外情况", {})
     }
 }
 
