@@ -162,7 +162,11 @@ internal fun raftComboboxFocusesSearch(creates: Boolean): Boolean = creates
  * another look (an outline "Recommended", a muted soft "Limited"), and [badgeInTrigger] = false
  * keeps it to the list (the closed field names the value only). [triggerLabel]: what the closed
  * trigger says when it differs from the list's label (a group heading in the list already says
- * part of it); the label otherwise.
+ * part of it); the label otherwise. [wrapLabel]: when true, the row's label wraps in full
+ * (`maxLines = Int.MAX_VALUE`) instead of clamping to two lines with an ellipsis, so a long
+ * saved value (such as a custom or unlisted model id) can be read in full while the list is
+ * open (web `RuntimeChoiceCombobox` `wrapLabel`, slock #20433); the closed trigger still clamps
+ * to one line.
  */
 @Immutable
 data class RaftComboboxOption<out T>(
@@ -179,6 +183,7 @@ data class RaftComboboxOption<out T>(
     val badgeVariant: RaftBadgeVariant = RaftBadgeVariant.Success,
     val badgeInTrigger: Boolean = true,
     val testTag: String? = null,
+    val wrapLabel: Boolean = false,
 )
 
 /**
@@ -318,8 +323,9 @@ data class RaftComboboxListAction(val label: String, val onClick: () -> Unit)
  *
  * [create]: people may type a value that is not an option (a custom model id). Unless the
  * text is exactly an option's label (or the current value's), the first row offers it as
- * [createLabel] of the text ("Use “my-model”", with a + glyph); picking that row calls
- * [create] with the trimmed text and closes the sheet or the popup.
+ * [createLabel] of the text ("Use “my-model”", with a + glyph), wrapping in full so a long
+ * typed value can be read before picking; picking that row calls [create] with the trimmed
+ * text and closes the sheet or the popup.
  *
  * [optionLeading] draws an icon (16dp, `foreground-muted` as the content colour) or an
  * avatar before an option's label.
@@ -501,9 +507,9 @@ fun <T> RaftCombobox(
  * ("Remove Bugen").
  *
  * The search row is not focused on open unless [create] is set. With [create], typed text
- * that is not an option is offered as the first row ([createLabel]); picking it calls
- * [create] with the trimmed text (add it to the values and, usually, the options), clears
- * the search and keeps the list open.
+ * that is not an option is offered as the first row ([createLabel], wrapping in full so a long
+ * typed value can be read before picking); picking it calls [create] with the trimmed text
+ * (add it to the values and, usually, the options), clears the search and keeps the list open.
  */
 @Composable
 fun <T> RaftMultiCombobox(
@@ -1233,6 +1239,7 @@ private fun <T> RaftComboboxPopoverList(
                                 modifier = rowModifier,
                                 leading = { RaftGlyphIcon(RaftGlyph.Plus) },
                                 interactionSource = source,
+                                wrapLabel = true,
                             )
                         }
                     is RaftComboboxPopoverItem.Group -> RaftMenuLabel(entry.label, Modifier.semantics { heading() })
@@ -1252,6 +1259,7 @@ private fun <T> RaftComboboxPopoverList(
                                 identifier = option.identifier,
                                 badgeAppearance = option.badgeAppearance,
                                 badgeVariant = option.badgeVariant,
+                                wrapLabel = option.wrapLabel,
                             )
                         }
                     }
@@ -1533,8 +1541,11 @@ private fun RaftComboboxClear(text: String, onClick: () -> Unit) {
  * under the label (`text-caption` regular `foreground-hint`, 2dp under it), with the
  * leading slot and the check on the label's line. Without a description, [identifier] is that
  * line instead: `text-mono-meta` regular `foreground-hint`, one line, truncated, hidden from
- * accessibility (web `aria-hidden`: the label names the option). One focus stop, selectable, with its
- * selected state; in a [RaftDropdownMenu] it takes part in the menu's keyboard navigation.
+ * accessibility (web `aria-hidden`: the label names the option). When [wrapLabel] is true,
+ * the label wraps in full (`maxLines = Int.MAX_VALUE`) rather than clamping to two lines with
+ * an ellipsis, and the leading slot, optional [badge], and check align with the first line. One
+ * focus stop, selectable, with its selected state; in a [RaftDropdownMenu] it takes part in the
+ * menu's keyboard navigation.
  */
 @Composable
 internal fun RaftComboboxOptionRow(
@@ -1550,6 +1561,7 @@ internal fun RaftComboboxOptionRow(
     identifier: String? = null,
     badgeAppearance: RaftBadgeAppearance = RaftBadgeAppearance.Solid,
     badgeVariant: RaftBadgeVariant = RaftBadgeVariant.Success,
+    wrapLabel: Boolean = false,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -1598,7 +1610,7 @@ internal fun RaftComboboxOptionRow(
             .selectable(selected = selected, interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
             .padding(horizontal = RaftMenuMetrics.ItemPaddingHorizontal, vertical = raftOptionInset(labelStyle)),
         horizontalArrangement = Arrangement.spacedBy(RaftMenuMetrics.ItemGap),
-        verticalAlignment = if (description != null || identifier != null) Alignment.Top else Alignment.CenterVertically,
+        verticalAlignment = if (description != null || identifier != null || wrapLabel) Alignment.Top else Alignment.CenterVertically,
     ) {
         if (leading != null) {
             CompositionLocalProvider(LocalRaftContentColor provides if (enabled) colors.foregroundMuted else colors.foregroundDisabled) {
@@ -1606,12 +1618,18 @@ internal fun RaftComboboxOptionRow(
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            // raft-ui 0.13: a long option wraps to two lines, then clamps.
+            // raft-ui 0.13: a long option wraps to two lines, then clamps; saved/custom rows with
+            // `wrapLabel = true` wrap in full so long model ids stay readable (slock #20433).
+            val labelMaxLines = if (wrapLabel) Int.MAX_VALUE else 2
+            val labelOverflow = if (wrapLabel) TextOverflow.Clip else TextOverflow.Ellipsis
             if (badge == null) {
-                RaftText(text, style = labelStyle, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                RaftText(text, style = labelStyle, color = ink, maxLines = labelMaxLines, overflow = labelOverflow)
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RaftText(text, Modifier.weight(1f, fill = false), style = labelStyle, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = if (wrapLabel) Alignment.Top else Alignment.CenterVertically,
+                ) {
+                    RaftText(text, Modifier.weight(1f, fill = false), style = labelStyle, color = ink, maxLines = labelMaxLines, overflow = labelOverflow)
                     RaftBadge(text = badge, appearance = badgeAppearance, variant = badgeVariant, enabled = enabled)
                 }
             }
@@ -1681,6 +1699,7 @@ internal fun <T> RaftComboboxMenuRows(
                     identifier = option.identifier,
                     badgeAppearance = option.badgeAppearance,
                     badgeVariant = option.badgeVariant,
+                    wrapLabel = option.wrapLabel,
                 )
             }
         }
@@ -1834,6 +1853,7 @@ private fun <T> RaftComboboxList(
                     selected = false,
                     onClick = { onCreate(createQuery) },
                     leading = { RaftGlyphIcon(RaftGlyph.Plus) },
+                    wrapLabel = true,
                 )
             }
         }
@@ -1859,6 +1879,7 @@ private fun <T> RaftComboboxList(
                         identifier = option.identifier,
                         badgeAppearance = option.badgeAppearance,
                         badgeVariant = option.badgeVariant,
+                        wrapLabel = option.wrapLabel,
                     )
                 }
             }

@@ -194,6 +194,57 @@ fun ComboboxList() {
     }
 }
 
+/**
+ * A saved long unlisted/custom value (`wrapLabel = true`) and a long typed value in the
+ * "Use “…”" create row wrap in full instead of clamping to two lines, while ordinary options
+ * keep the two-line ellipsis clamp (slock #20433).
+ */
+@VCase("ds.combobox.wrap-label")
+@Composable
+fun ComboboxWrapLabel() {
+    val longSavedId = "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot-long-custom-model-identifier-v2-preview"
+    val longListedLabel =
+        "Very long listed model name that still clamps cleanly after two lines with an ellipsis inside the open model picker list"
+    val longTypedId = "accounts/fireworks/routers/qwen3-coder-480b-a35b-instruct-us-spot-long-typed-model-identifier-v2"
+    val savedOptions =
+        listOf(
+            RaftComboboxOption(longSavedId, longSavedId, description = "Custom", wrapLabel = true),
+            RaftComboboxOption("listed-long", longListedLabel),
+        ) + models
+    Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.Top) {
+        Column(Modifier.width(358.dp).padding(bottom = 24.dp)) {
+            Caption("Saved custom: wrapLabel = true vs default clamp", Modifier.padding(bottom = 12.dp))
+            RaftComboboxSheetSurface(
+                title = "Model",
+                query = "",
+                onQueryChange = {},
+                options = savedOptions,
+                isSelected = { it == longSavedId },
+                onPick = {},
+                emptyText = { "No models match “$it”" },
+                searchPlaceholder = "Search or type a model",
+                onCreate = {},
+                modifier = Modifier.height(comboboxSheetHeight),
+            )
+        }
+        Column(Modifier.width(358.dp).padding(bottom = 24.dp)) {
+            Caption("Create: long typed value wraps in full", Modifier.padding(bottom = 12.dp))
+            RaftComboboxSheetSurface(
+                title = "Model",
+                query = longTypedId,
+                onQueryChange = {},
+                options = models,
+                isSelected = { false },
+                onPick = {},
+                emptyText = { "No models match “$it”" },
+                searchPlaceholder = "Search or type a model",
+                onCreate = {},
+                modifier = Modifier.height(comboboxSheetHeight),
+            )
+        }
+    }
+}
+
 @Composable
 private fun StateCell(pressed: Boolean = false, focused: Boolean = false, content: @Composable () -> Unit) {
     CompositionLocalProvider(
