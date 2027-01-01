@@ -2,14 +2,18 @@ package build.raft.designsystem.components
 
 import build.raft.designsystem.focus.raftReportsFocusToAutofocusGuard
 import build.raft.designsystem.gesture.raftKeepsBackSwipe
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,10 +33,17 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -41,11 +52,18 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.text.RaftText
@@ -196,6 +214,10 @@ internal fun raftFieldBoxLook(enabled: Boolean, invalid: Boolean, colors: RaftUi
  *   and placeholder. Disabled wins over invalid.
  * - [readOnly]: `fill-muted`, `line-hairline` border, `foreground-muted` text; still
  *   focusable and selectable.
+ * - A value too long for the field scrolls while people type in it, and otherwise ends in an
+ *   ellipsis (raft-ui 0.120.11, raft-design Forms > Long values in fields). While it is cut off,
+ *   a mouse over it shows the whole value in a [RaftTooltip] (the web's `title`), never for a
+ *   password or any field whose text is masked. Screen readers always get the whole value.
  * - Inside a [RaftField], screen readers read it by the field's label, and its error.
  *
  * InputGroup: the addons sit inside the border and the focus ring goes round the whole
@@ -389,6 +411,11 @@ internal fun RaftTextFieldBox(
     val focused = enabled && isFocused
     val field = LocalRaftFieldState.current
     val name = raftFieldSpokenName(field.label, field.required)
+    val longValue = rememberRaftLongValue()
+    // A read-only value stays cut off while focused, as on the web, until people select in it.
+    val resting = !focused || (readOnly && state.selection.collapsed)
+    RaftLongValueFromItsStart(longValue.scroll, state, resting)
+    val masked = outputTransformation != null || keyboardOptions.keyboardType.isRaftPassword()
     BasicTextField(
         state = state,
         // Focused: cursor and selection drags (and single-line scrolling) keep the drag.
@@ -405,14 +432,110 @@ internal fun RaftTextFieldBox(
         keyboardOptions = keyboardOptions.withRaftNativeTextInput(LocalRaftUseNativeTextInput.current),
         onKeyboardAction = onKeyboardAction,
         lineLimits = TextFieldLineLimits.SingleLine,
+        onTextLayout = longValue.onTextLayout,
         interactionSource = source,
         cursorBrush = SolidColor(RaftTheme.colors.foreground),
         outputTransformation = outputTransformation,
+        scrollState = longValue.scroll,
         decorator = { inner ->
-            RaftInputBox(look, focused, state.text.isEmpty(), placeholder, leading, trailing, prefix, suffix, trailingAction, leadingAction, addonVariant, inner, size, toolbar)
+            RaftInputBox(
+                look,
+                focused,
+                state.text.isEmpty(),
+                placeholder,
+                leading,
+                trailing,
+                prefix,
+                suffix,
+                trailingAction,
+                leadingAction,
+                addonVariant,
+                inner = { Box(Modifier.raftCutOffValue(longValue, resting, look.text)) { inner() } },
+                size = size,
+                toolbar = toolbar,
+                title = if (resting && !masked && longValue.cutOff) raftLongValueTitle(state.text) else null,
+            )
         },
     )
 }
+
+/**
+ * What a one-line field knows about a value that may not fit it: how far the editor has
+ * scrolled, and the layout of the text it shows (the mask, for a password).
+ */
+private class RaftLongValue(val scroll: ScrollState, val measurer: TextMeasurer) {
+    /** Read while drawing only, so a new layout redraws the value and recomposes nothing. */
+    var layout by mutableStateOf<(() -> TextLayoutResult?)?>(null)
+        private set
+
+    val onTextLayout: Density.(getResult: () -> TextLayoutResult?) -> Unit = { layout = it }
+
+    /** The value is wider than the field. Before the first layout the range is [Int.MAX_VALUE]. */
+    val overflows: Boolean get() = scroll.maxValue in 1 until Int.MAX_VALUE
+
+    /** [overflows], and seen from its start: an unfocused value people dragged along shows what they dragged to. */
+    val cutOff by derivedStateOf { overflows && scroll.value == 0 }
+}
+
+@Composable
+private fun rememberRaftLongValue(): RaftLongValue {
+    val scroll = rememberScrollState()
+    val measurer = rememberTextMeasurer(cacheSize = 1)
+    return remember(scroll, measurer) { RaftLongValue(scroll, measurer) }
+}
+
+/**
+ * While [resting], takes the editor back to the start of its value, as a browser does on blur:
+ * the editor itself stays where the caret left it, and a tap would then land on other text than
+ * the one it shows. Again for a new value, which the editor follows to its caret.
+ */
+@Composable
+private fun RaftLongValueFromItsStart(scroll: ScrollState, state: TextFieldState, resting: Boolean) {
+    LaunchedEffect(scroll, state, resting) {
+        if (!resting) return@LaunchedEffect
+        snapshotFlow { state.text.toString() to scroll.maxValue }.collect { scroll.dispatchRawDelta(-scroll.value.toFloat()) }
+    }
+}
+
+/**
+ * Draws the value with an ellipsis at its end in place of the editor's clipped line, while it is
+ * [resting] and [RaftLongValue.cutOff]. Only the drawing changes: the editor keeps its text, its
+ * semantics and its gestures.
+ */
+private fun Modifier.raftCutOffValue(value: RaftLongValue, resting: Boolean, color: Color): Modifier =
+    drawWithCache {
+        val full = if (resting && value.cutOff) value.layout?.invoke() else null
+        if (full == null) {
+            onDrawWithContent { drawContent() }
+        } else {
+            val cut =
+                value.measurer.measure(
+                    text = full.layoutInput.text,
+                    style = full.layoutInput.style,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    maxLines = 1,
+                    constraints = Constraints(maxWidth = size.width.toInt()),
+                    layoutDirection = full.layoutInput.layoutDirection,
+                    density = full.layoutInput.density,
+                )
+            onDrawWithContent { drawText(cut, color = color) }
+        }
+    }
+
+/** A field for a secret, also while its text is shown: its value never goes into a tooltip. */
+private fun KeyboardType.isRaftPassword(): Boolean = this == KeyboardType.Password || this == KeyboardType.NumberPassword
+
+/** A tooltip for a pasted page of text would cover the window: this much of it tells what it is. */
+private const val RaftLongValueTitleLimit = 500
+
+/** The tooltip of a cut-off value: the value; null when it is blank. */
+internal fun raftLongValueTitle(text: CharSequence): String? =
+    when {
+        text.isBlank() -> null
+        text.length > RaftLongValueTitleLimit -> text.take(RaftLongValueTitleLimit).toString() + "…"
+        else -> text.toString()
+    }
 
 /**
  * raft-ui 0.8.0 Textarea: several lines of text in the input's box, at least [minHeight]
@@ -667,6 +790,7 @@ private fun RaftInputBox(
     inner: @Composable () -> Unit,
     size: RaftTextFieldSize = RaftTextFieldSize.Lg,
     toolbar: Boolean = false,
+    title: String? = null,
 ) {
     // input-group.tsx: an addon is `px-3`, trimmed to 8dp (icon) / 2dp (text) on the
     // control's side, and the control drops its own padding on that side. All of it sits
@@ -750,6 +874,11 @@ private fun RaftInputBox(
                 )
             }
             inner()
+            if (title != null) {
+                // Over the value, not round it, so that the editor stays the same node when the
+                // tooltip comes and goes. The field's own gestures are on its outer box.
+                RaftTooltip(title, Modifier.matchParentSize(), openOnLongPress = false) { Spacer(Modifier.fillMaxSize()) }
+            }
         }
         CompositionLocalProvider(LocalRaftContentColor provides look.addon) {
             if (suffix != null && suffixCell) {
