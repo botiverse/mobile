@@ -1703,9 +1703,9 @@ jobs:
       - name: Test adaptive editor snapshots (UIKit)
         if: ${{ needs.plan.outputs.run_ios_tests == 'true' }}
         # Both XCTest steps: a normal run takes 6-9 min; the retry wrapper caps each attempt at
-        # 18 min and resets CoreSimulator before retrying once, fitting inside 35 min so a hung
-        # run either recovers cleanly or fails its step instead of using up the job's 150 min.
-        timeout-minutes: 35
+        # 18 min and resets CoreSimulator (~2-3 min) before retrying once, so 42 min gives a real
+        # retry enough headroom (18 + 3 + 18 = 39 min) without eating the 150-min job cap.
+        timeout-minutes: 42
         working-directory: compose/iosApp
         run: |
           set -o pipefail
@@ -1736,7 +1736,7 @@ jobs:
 
       - name: Test iOS host XCTests (iosAppTests bundle, UIKit)
         if: ${{ needs.plan.outputs.run_ios_tests == 'true' }}
-        timeout-minutes: 35
+        timeout-minutes: 42
         working-directory: compose/iosApp
         run: |
           set -o pipefail
@@ -1796,7 +1796,13 @@ jobs:
           echo "[cleanup] shutting down simulators (20s cap)"
           python3 - <<'PY' || true
           import os, signal, subprocess
-          proc = subprocess.Popen(["xcrun", "simctl", "shutdown", "all"], start_new_session=True)
+          proc = subprocess.Popen(
+              ["xcrun", "simctl", "shutdown", "all"],
+              start_new_session=True,
+              stdin=subprocess.DEVNULL,
+              stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL,
+          )
           try:
               proc.wait(timeout=20)
           except subprocess.TimeoutExpired:
@@ -1917,7 +1923,9 @@ jobs:
           path: |
             xcodebuild-ios.log
             xcodebuild-adaptive-editor-tests.log
+            xcodebuild-adaptive-editor-tests.log.attempt1
             xcodebuild-login-router-tests.log
+            xcodebuild-login-router-tests.log.attempt1
             ${{ runner.temp }}/adaptive-editor-tests.xcresult
             ${{ runner.temp }}/ios-app-tests.xcresult
             compose/shared/build/test-results/iosSimulatorArm64Test/

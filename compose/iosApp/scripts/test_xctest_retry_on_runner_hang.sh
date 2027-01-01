@@ -181,4 +181,60 @@ grep -q "xcrun simctl shutdown all" "$calls_file"
 grep -q "killall -9 Simulator com.apple.CoreSimulator.CoreSimulatorService" "$calls_file"
 grep -q "xcrun simctl bootstatus SIM-7 -b" "$calls_file"
 
-echo "PASS: test_xctest_retry_on_runner_hang.sh (7/7 cases)"
+# 8. Timeout after a completed failing test suite (xcodebuild teardown hang, run 53177411016 attempt 2):
+#    exits 1 without retrying or resetting simulator, preserving LOG intact (no .attempt1 rename).
+reset_case
+cat > "$tmp_dir/fake_fail_then_teardown_hang.sh" <<'EOF'
+#!/usr/bin/env bash
+count_file="$1"
+n=0
+[ -f "$count_file" ] && n=$(cat "$count_file")
+n=$((n + 1))
+echo "$n" > "$count_file"
+echo "/w/ExampleTests.swift:42: error: -[iosAppTests.ExampleTests testBoom] : XCTAssertEqual failed: (\"1\") is not equal to (\"2\")"
+echo "Test Case '-[iosAppTests.ExampleTests testBoom]' failed (0.123 seconds)."
+echo "Test Suite 'iosAppTests.xctest' failed at 2027-01-01 21:59:40.115."
+echo "Test Suite 'All tests' failed at 2027-01-01 21:59:40.116."
+exec sleep 30
+EOF
+chmod +x "$tmp_dir/fake_fail_then_teardown_hang.sh"
+set +e
+XCTEST_ATTEMPT_TIMEOUT_SECONDS=1 bash "$sut" "$tmp_dir/run.log" "$tmp_dir/out.xcresult" SIM-8 -- "$tmp_dir/fake_fail_then_teardown_hang.sh" "$tmp_dir/attempt.count" 2>"$tmp_dir/case8.stderr"
+rc=$?
+set -e
+[ "$rc" -eq 1 ]
+[ "$(cat "$tmp_dir/attempt.count")" = "1" ]
+[ -f "$tmp_dir/run.log" ]
+[ ! -e "$tmp_dir/run.log.attempt1" ]
+[ ! -s "$calls_file" ]
+grep -q "failing without retry" "$tmp_dir/case8.stderr"
+grep -q "testBoom" "$tmp_dir/run.log"
+
+# 9. Mid-run hang after an earlier failing case (no completed suite summary):
+#    prints XCTest failure summary before archiving .attempt1 and retrying.
+reset_case
+cat > "$tmp_dir/fake_midrun_fail_then_hang.sh" <<'EOF'
+#!/usr/bin/env bash
+count_file="$1"
+n=0
+[ -f "$count_file" ] && n=$(cat "$count_file")
+n=$((n + 1))
+echo "$n" > "$count_file"
+if [ "$n" -eq 1 ]; then
+  echo "/w/MidTests.swift:12: error: -[iosAppTests.MidTests testEarlyFail] : XCTAssertTrue failed"
+  echo "Test Case '-[iosAppTests.MidTests testEarlyFail]' failed (0.050 seconds)."
+  echo "Test Case '-[iosAppTests.MidTests testHangs]' started."
+  exec sleep 30
+fi
+echo "Test Suite passed on retry"
+exit 0
+EOF
+chmod +x "$tmp_dir/fake_midrun_fail_then_hang.sh"
+XCTEST_ATTEMPT_TIMEOUT_SECONDS=1 bash "$sut" "$tmp_dir/run.log" "$tmp_dir/out.xcresult" SIM-9 -- "$tmp_dir/fake_midrun_fail_then_hang.sh" "$tmp_dir/attempt.count" 2>"$tmp_dir/case9.stderr"
+[ "$(cat "$tmp_dir/attempt.count")" = "2" ]
+[ -f "$tmp_dir/run.log.attempt1" ]
+grep -q "=== XCTest failures ===" "$tmp_dir/case9.stderr"
+grep -q "testEarlyFail" "$tmp_dir/case9.stderr"
+grep -q "testEarlyFail" "$tmp_dir/run.log.attempt1"
+
+echo "PASS: test_xctest_retry_on_runner_hang.sh (9/9 cases)"
