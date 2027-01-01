@@ -317,6 +317,15 @@
       "divergences": []
     },
     {
+      "id": "ds.combobox.wrap-label",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ComboboxCases.kt:204",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
       "id": "ds.composer-attachment.gallery",
       "kind": "component",
       "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ComposerAttachmentCases.kt:34",
