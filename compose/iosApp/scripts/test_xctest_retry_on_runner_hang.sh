@@ -134,4 +134,51 @@ set -e
 [ "$rc" -eq 124 ]
 [ "$(cat "$tmp_dir/attempt.count")" = "2" ]
 
-echo "PASS: test_xctest_retry_on_runner_hang.sh (6/6 cases)"
+# 7. PermissionError from os.killpg (macOS EPERM on xcodebuild/CoreSimulator children, run 53177411016):
+#    falls back to signaling the direct child (SIGTERM -> SIGKILL), returns 124, hard-resets CoreSimulator,
+#    and succeeds on attempt 2.
+reset_case
+mock_py="$tmp_dir/mock_py"
+mkdir -p "$mock_py"
+killpg_log="$tmp_dir/killpg.log"
+: > "$killpg_log"
+cat > "$mock_py/sitecustomize.py" <<'EOF'
+import os
+
+def _eperm_killpg(pgid, sig):
+    log_path = os.environ.get("MOCK_KILLPG_LOG")
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(f"killpg {int(sig)}\n")
+    raise PermissionError(1, "Operation not permitted")
+
+os.killpg = _eperm_killpg
+EOF
+cat > "$tmp_dir/fake_hang_ignore_term_once.sh" <<'EOF'
+#!/usr/bin/env bash
+count_file="$1"
+n=0
+[ -f "$count_file" ] && n=$(cat "$count_file")
+n=$((n + 1))
+echo "$n" > "$count_file"
+if [ "$n" -eq 1 ]; then
+  echo "hanging with SIGTERM ignored..."
+  trap '' TERM
+  exec sleep 30
+fi
+echo "Test Suite passed after EPERM fallback"
+exit 0
+EOF
+chmod +x "$tmp_dir/fake_hang_ignore_term_once.sh"
+PYTHONPATH="$mock_py${PYTHONPATH:+:$PYTHONPATH}" \
+  MOCK_KILLPG_LOG="$killpg_log" \
+  XCTEST_ATTEMPT_TIMEOUT_SECONDS=1 \
+  bash "$sut" "$tmp_dir/run.log" "$tmp_dir/out.xcresult" SIM-7 -- "$tmp_dir/fake_hang_ignore_term_once.sh" "$tmp_dir/attempt.count"
+[ "$(cat "$tmp_dir/attempt.count")" = "2" ]
+[ -f "$tmp_dir/run.log.attempt1" ]
+[ "$(wc -l < "$killpg_log" | tr -d ' ')" -ge 2 ]
+grep -q "xcrun simctl shutdown all" "$calls_file"
+grep -q "killall -9 Simulator com.apple.CoreSimulator.CoreSimulatorService" "$calls_file"
+grep -q "xcrun simctl bootstatus SIM-7 -b" "$calls_file"
+
+echo "PASS: test_xctest_retry_on_runner_hang.sh (7/7 cases)"
