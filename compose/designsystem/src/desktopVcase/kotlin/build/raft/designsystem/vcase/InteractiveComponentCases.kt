@@ -36,6 +36,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.components.LocalRaftFocusedPreview
 import build.raft.designsystem.components.LocalRaftPressedPreview
@@ -214,6 +215,33 @@ fun TextFieldLeadingActionGallery() {
             enabled = false,
             leadingAction = { RaftTextFieldAction({}, "Choose Emoji", enabled = false) { RaftGlyphIcon(RaftGlyph.Info) } },
         )
+    }
+}
+
+/** A value too long for a one-line field (raft-ui 0.120.11): an ellipsis, unless people are typing in it. */
+@VCase("ds.text-field-long-value.gallery")
+@Composable
+fun TextFieldLongValueGallery() {
+    val model = "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot-long"
+    Column(Modifier.width(310.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Caption("At rest, focused, a value that fits")
+        RaftTextField(model, {})
+        StateCell(focused = true) { RaftTextField(model, {}) }
+        RaftTextField("deepseek-v4p1", {})
+        Caption("Read-only, disabled, invalid")
+        RaftTextField(model, {}, readOnly = true)
+        RaftTextField(model, {}, enabled = false)
+        RaftTextField(model, {}, invalid = true)
+        Caption("InputGroup: prefix and suffix, icon and button addons")
+        RaftTextField(model, {}, prefix = "/", suffix = "@slock.ai")
+        RaftTextField(
+            model,
+            {},
+            leading = { RaftGlyphIcon(RaftGlyph.Search, size = 18.dp) },
+            trailingAction = { RaftTextFieldClearAction({}) },
+        )
+        Caption("A password")
+        RaftTextField(model, {}, visualTransformation = PasswordVisualTransformation())
     }
 }
 
