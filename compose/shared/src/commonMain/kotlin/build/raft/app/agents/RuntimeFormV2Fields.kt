@@ -389,6 +389,64 @@ internal fun runtimeFormV2ComboboxValue(current: String, options: List<RaftCombo
     current.takeIf { it.isNotEmpty() || options.any { option -> option.value.isEmpty() } }
 
 /**
+ * Inserts the saved unlisted/custom or unavailable selected entry right after any empty Default
+ * option with `wrapLabel = true` so a long saved value (e.g. a custom model id) is visible at the
+ * top of the open list and wraps in full without blending into any trailing group (web
+ * `RuntimeChoiceCombobox` `wrapLabel`, slock #20433).
+ */
+internal fun runtimeFormV2SelectComboboxOptions(
+    options: List<RaftComboboxOption<String>>,
+    current: String,
+    allowCustom: Boolean,
+    allowEmpty: Boolean,
+    unlisted: Boolean,
+    unavailableSelected: RuntimeFormV2UnavailableChoice?,
+    unavailableReason: String?,
+    customValueLabel: String,
+    showsIdentifiers: Boolean = false,
+): List<RaftComboboxOption<String>> {
+    if (!unlisted) return options
+    val defaults = if (allowEmpty && options.firstOrNull()?.value == "") 1 else 0
+    val trimmedCurrent = current.trim()
+    val savedRow =
+        when {
+            unavailableSelected != null ->
+                RaftComboboxOption(
+                    value = current,
+                    label = unavailableSelected.label,
+                    description = unavailableReason,
+                    keywords =
+                        listOfNotNull(
+                            trimmedCurrent.takeIf { it.isNotEmpty() && !it.equals(unavailableSelected.label, ignoreCase = true) },
+                        ),
+                    enabled = false,
+                    identifier =
+                        if (showsIdentifiers && unavailableReason == null) {
+                            runtimeChoiceIdentifier(trimmedCurrent, unavailableSelected.label)
+                        } else {
+                            null
+                        },
+                    wrapLabel = true,
+                )
+            allowCustom ->
+                RaftComboboxOption(
+                    value = current,
+                    label = current,
+                    description = customValueLabel,
+                    wrapLabel = true,
+                )
+            else ->
+                RaftComboboxOption(
+                    value = current,
+                    label = current,
+                    enabled = false,
+                    wrapLabel = true,
+                )
+        }
+    return options.take(defaults) + savedRow + options.drop(defaults)
+}
+
+/**
  * Errors to show: those of fields the user touched or the server pointed at, plus the ones that block
  * the save before the field itself is touched: an unavailable saved connection (`provider.saved_connection`),
  * a current value that is an `unavailableOptions` entry (v3, shown selected-and-unavailable) and a blank
@@ -653,7 +711,7 @@ private fun RuntimeFormV2FieldRow(
                             )
                         }
                         unavailableChoices
-                            .filter { entry -> entry.value != current && choices.options.none { it.value == entry.value } }
+                            .filter { entry -> entry.value != current.trim() && choices.options.none { it.value == entry.value } }
                             .forEach { entry ->
                                 add(
                                     RaftComboboxOption(
@@ -688,7 +746,7 @@ private fun RuntimeFormV2FieldRow(
                     val optionLeading: (@Composable (RaftComboboxOption<String>) -> Unit)? =
                         if (optionIconsByValue.isNotEmpty()) {
                             { option ->
-                                optionIconsByValue[option.value]?.let { icon ->
+                                (optionIconsByValue[option.value] ?: optionIconsByValue[option.value.trim()])?.let { icon ->
                                     RaftModelBrandIcon(
                                         icon = icon,
                                         color = LocalRaftContentColor.current,
@@ -759,25 +817,26 @@ private fun RuntimeFormV2FieldRow(
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             // Required shows no mark: the picker says it to screen readers ("Model, Required"); the
                             // field state also gives the picker the field type (and a plain select its invalid edge).
+                            val comboboxOptions =
+                                runtimeFormV2SelectComboboxOptions(
+                                    options = options,
+                                    current = current,
+                                    allowCustom = choices.allowCustom,
+                                    allowEmpty = choices.allowEmpty,
+                                    unlisted = unlisted,
+                                    unavailableSelected = unavailableSelected,
+                                    unavailableReason = unavailableSelected?.let { unavailableReasons[it.value] ?: it.reason },
+                                    customValueLabel = customValueLabel,
+                                    showsIdentifiers = showsIdentifiers,
+                                )
                             if (choices.allowCustom) {
                                 // `select.custom_value` is raft-ui's ComboboxSelect with `create`: the list
                                 // with search, and typed text that is not a choice offered as "Use “…”".
-                                // A stored value the list does not offer shows as itself.
-                                // A value not in the list of a field that takes a typed one is the person's own
-                                // value (e.g. a model id): listed first, selected, and marked "Custom" (slock web
-                                // RuntimeFormV2FieldControl `customValue` / isTypedCustomValue).
-                                val typedCustom = unlisted && unavailableSelected == null
+                                // A stored value the list does not offer shows as itself, marked "Custom"
+                                // with `wrapLabel = true` so long model ids wrap in full (slock #20433).
                                 RaftCombobox(
-                                    value = runtimeFormV2ComboboxValue(current, options),
-                                    options =
-                                        if (typedCustom) {
-                                            val defaults = if (choices.allowEmpty) 1 else 0
-                                            options.take(defaults) +
-                                                RaftComboboxOption(current, current, description = customValueLabel) +
-                                                options.drop(defaults)
-                                        } else {
-                                            options
-                                        },
+                                    value = runtimeFormV2ComboboxValue(current, comboboxOptions),
+                                    options = comboboxOptions,
                                     onValueChange = { next ->
                                         clearFocus()
                                         onChange(field.key, JsonPrimitive(next))
@@ -801,24 +860,10 @@ private fun RuntimeFormV2FieldRow(
                             } else {
                                 // raft-ui ComboboxSelect without `create`: the list under the trigger up to
                                 // ten options, a searchable sheet above (the picker-count rule). A stored value
-                                // the server no longer offers stays visible, but cannot be re-picked.
+                                // the server no longer offers stays visible (`wrapLabel = true`), but cannot be re-picked.
                                 RaftCombobox(
-                                    value = runtimeFormV2ComboboxValue(current, options),
-                                    options =
-                                        if (unavailableSelected != null) {
-                                            listOf(
-                                                RaftComboboxOption(
-                                                    value = current,
-                                                    label = unavailableSelected.label,
-                                                    description = unavailableReasons[unavailableSelected.value] ?: unavailableSelected.reason,
-                                                    enabled = false
-                                                )
-                                            ) + options
-                                        } else if (unlisted) {
-                                            options + RaftComboboxOption(current, current, enabled = false)
-                                        } else {
-                                            options
-                                        },
+                                    value = runtimeFormV2ComboboxValue(current, comboboxOptions),
+                                    options = comboboxOptions,
                                     onValueChange = { next ->
                                         clearFocus()
                                         onChange(field.key, JsonPrimitive(next))
