@@ -2456,9 +2456,9 @@ class ThreadVoiceDictationUiTest {
         }
 
     @Test
-    fun finishingRingExitsOnExactSameFrameAsComposingUnderlineAcrossRefineEditSendAndRestart() =
+    fun finishingRingWaitsForDoneAcrossRefineAndExitsImmediatelyOnEditSendAndRestart() =
         runRobolectricComposeUiTest {
-            val connections = List(5) { FakeStreamConnection() }
+            val connections = List(6) { FakeStreamConnection() }
             var connectIndex = 0
             val restartRecorderGate = CompletableDeferred<VoiceDictationAudioStartResult>()
             var recorderStartCalls = 0
@@ -2469,7 +2469,7 @@ class ThreadVoiceDictationUiTest {
                         onAudioLevel: (Float) -> Unit,
                     ): VoiceDictationAudioStartResult {
                         val call = ++recorderStartCalls
-                        return if (call == 5) {
+                        return if (call == 6) {
                             restartRecorderGate.await()
                         } else {
                             VoiceDictationAudioStartResult.Started
@@ -2548,7 +2548,8 @@ class ThreadVoiceDictationUiTest {
             val hasComposingRange = SemanticsMatcher.keyIsDefined(VoiceDictationProvisionalRangeSemanticsKey)
             val controller = assertNotNull(controllerRef)
 
-            // A) Final refined text arrives BEFORE `done`: finishing ring & composing underline exit on the exact same frame.
+            // A) Final refined text arrives BEFORE `done`: composing underline clears immediately while
+            //    finishing ring stays active across trailing utterances until `done` arrives (`slock#20444`).
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
             connections[0].emitFrame(VoiceDictationV2ServerFrame.Ready)
@@ -2563,15 +2564,36 @@ class ThreadVoiceDictationUiTest {
             onNodeWithTag(ThreadVoiceDictationButtonTestTag)
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation…"))
 
-            // Settled refined snapshot lands before `done`: BOTH underline AND finishing ring clear immediately.
+            // Settled refined snapshot lands before `done`: underline clears immediately while finishing ring waits for `done`.
             connections[0].emitFrame(VoiceDictationV2ServerFrame.Text(text = "正在说话。", stableLen = 5, refined = true))
             waitForIdle()
             assertTrue(controller.state.value.hasBackgroundDrain)
+            assertTrue(controller.state.value.isFinishing)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationButtonTestTag)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation…"))
+
+            // Trailing sentence arrives during drain: underline returns on the new words, then clears on settle,
+            // and `done` finally exits the finishing spinner ring.
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Text(text = "正在说话。补充一句", stableLen = 5, refined = false))
+            waitForIdle()
+            assertTrue(controller.state.value.isFinishing)
+            onNode(hasComposingRange, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Text(text = "正在说话。补充一句。", stableLen = 10, refined = true))
+            waitForIdle()
+            assertTrue(controller.state.value.isFinishing)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+            assertFalse(controller.state.value.hasBackgroundDrain)
             assertFalse(controller.state.value.isFinishing)
             onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
-            connections[0].emitFrame(VoiceDictationV2ServerFrame.Done)
-            waitForIdle()
 
             // B) Typing/editing during finishing stays completely unblocked and clears ring + underline together.
             onNodeWithContentDescription("Voice dictation").performClick()
@@ -2592,11 +2614,33 @@ class ThreadVoiceDictationUiTest {
             connections[1].emitFrame(VoiceDictationV2ServerFrame.Done)
             waitForIdle()
 
-            // C) Send during finishing stays unblocked and clears ring + underline immediately.
+            // B2) Typing after an intermediate settled snapshot (underline already cleared, spinner ring still active)
+            //     also clears the finishing spinner ring immediately.
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
             connections[2].emitFrame(VoiceDictationV2ServerFrame.Ready)
-            connections[2].emitFrame(VoiceDictationV2ServerFrame.Text(text = "直接发", stableLen = 0, refined = false))
+            connections[2].emitFrame(VoiceDictationV2ServerFrame.Text(text = "中间句", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithContentDescription("Stop dictation").performClick()
+            waitForIdle()
+            connections[2].emitFrame(VoiceDictationV2ServerFrame.Text(text = "中间句。", stableLen = 4, refined = true))
+            waitForIdle()
+            assertTrue(controller.state.value.isFinishing)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+
+            onNode(hasSetTextAction()).performTextInput("继续改")
+            waitForIdle()
+            assertFalse(controller.state.value.isFinishing)
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
+            connections[2].emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+
+            // C) Send during finishing stays unblocked and clears ring + underline immediately.
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            connections[3].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[3].emitFrame(VoiceDictationV2ServerFrame.Text(text = "直接发", stableLen = 0, refined = false))
             waitForIdle()
             onNodeWithContentDescription("Stop dictation").performClick()
             waitForIdle()
@@ -2614,8 +2658,8 @@ class ThreadVoiceDictationUiTest {
             //    late finalization, clears underline, and starts a new recording (#6346).
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
-            connections[3].emitFrame(VoiceDictationV2ServerFrame.Ready)
-            connections[3].emitFrame(VoiceDictationV2ServerFrame.Text(text = "保留原文", stableLen = 0, refined = false))
+            connections[4].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[4].emitFrame(VoiceDictationV2ServerFrame.Text(text = "保留原文", stableLen = 0, refined = false))
             waitForIdle()
             onNodeWithContentDescription("Stop dictation").performClick()
             waitForIdle()
@@ -2636,7 +2680,7 @@ class ThreadVoiceDictationUiTest {
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone…"))
 
             // Late refined frame from the ended session is ignored and existing text is preserved.
-            connections[3].emitFrame(VoiceDictationV2ServerFrame.Text(text = "被丢弃的迟到定稿", stableLen = 8, refined = true))
+            connections[4].emitFrame(VoiceDictationV2ServerFrame.Text(text = "被丢弃的迟到定稿", stableLen = 8, refined = true))
             waitForIdle()
             assertEquals("保留原文", changedTexts.lastOrNull())
 

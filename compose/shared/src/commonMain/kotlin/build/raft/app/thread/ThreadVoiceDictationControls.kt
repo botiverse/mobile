@@ -1567,9 +1567,10 @@ internal fun ThreadVoiceDictationToolbarButton(
  *   (no active recording fill, no volume halo, no hold pill).
  * - [Listening]: mic capture is live — active Raft-yellow circle with audio-reactive halo and
  *   optional hold-to-talk pill.
- * - [Finishing]: stopped recording while post-roll/server finalization is still active with the
- *   composing dotted underline visible — shares the exact same thin neutral spinner ring as
- *   [Starting], stays completely non-blocking, and exits on the exact same frame as the underline.
+ * - [Finishing]: stopped recording while post-roll/server finalization is still active waiting for
+ *   server `done` (unless detached by a manual user edit) — shares the exact same thin neutral
+ *   spinner ring as [Starting], stays completely non-blocking, and keeps spinning across settled
+ *   intermediate sentences while the composing dotted underline clears per sentence (`slock#20444`).
  */
 internal enum class VoiceDictationButtonVisualState {
     Idle,

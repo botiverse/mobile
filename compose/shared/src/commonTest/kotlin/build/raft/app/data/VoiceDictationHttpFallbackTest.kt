@@ -1517,6 +1517,91 @@ class VoiceDictationHttpFallbackTest {
         }
     }
 
+    @Test
+    fun overlappingFallbackRetryDetachesDrainingSessionAndDrainTimeoutHandoffExitsFinishing() = runTest {
+        for (useLegacy in listOf(false, true)) {
+            val h = Harness(this, stopDrainTimeoutMs = 500L, useLegacyController = useLegacy)
+
+            // 1. Session A enters drain timeout -> hands off to HTTP fallback (`fallbackUploading = true`,
+            //    `hasBackgroundDrain = false` -> `isFinishing` exits cleanly as fallback upload starts).
+            h.controller.start(serverId = "srv-1", baseText = "", onComposerUpdate = { h.composer = it.composerText })
+            runCurrent()
+            h.ws.pushText("""{"deck":"ready"}""")
+            h.recorder.emitChunk(ByteArray(3200) { 3 })
+            h.ws.pushText("""{"deck":"text","text":"hello","stable_len":5,"refined":true}""")
+            runCurrent()
+            assertEquals("hello", h.composer)
+            h.controller.stop()
+            runCurrent()
+            assertTrue(h.controller.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertTrue(h.controller.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            // Drain timeout hands off to HTTP fallback -> `isFinishing` clears while `fallbackUploading` runs.
+            advanceTimeBy(500L)
+            runCurrent()
+            assertFalse(h.controller.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertFalse(h.controller.state.value.isFinishing, "fallback handoff must exit finishing (useLegacy=$useLegacy)")
+            assertTrue(h.controller.state.value.fallbackUploading, "useLegacy=$useLegacy")
+            assertEquals(1, h.uploads.size)
+
+            // First fallback attempt fails (503) -> retains idle "Retry transcription" entry for Session A.
+            h.answer(503, """{"error":"unavailable"}""")
+            runCurrent()
+            assertFalse(h.controller.state.value.fallbackUploading)
+            assertNotNull(h.controller.state.value.fallbackRetry, "useLegacy=$useLegacy")
+
+            // 2. Session B starts with caret INSIDE Session A's "hello" span (offset 2), receives no text yet,
+            //    and stops into background drain (`isFinishing == true`).
+            h.controller.start(
+                serverId = "srv-1",
+                baseText = "hello",
+                insertStart = 2,
+                insertEnd = 2,
+                onComposerUpdate = { h.composer = it.composerText },
+            )
+            runCurrent()
+            h.ws.pushText("""{"deck":"ready"}""")
+            h.recorder.emitChunk(ByteArray(3200) { 4 })
+            runCurrent()
+            h.controller.stop()
+            runCurrent()
+            assertTrue(h.controller.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertFalse(h.controller.state.value.backgroundDrainDetached, "useLegacy=$useLegacy")
+            assertTrue(h.controller.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            // 3. User taps "Retry transcription" for A -> A's fallback write overlaps B's span (`onOtherDictationWrote`
+            //    latches `ignoreSubsequentText = true` on B) -> `backgroundDrainDetached` flips true and `isFinishing`
+            //    exits immediately without waiting for B's `done` or drain timeout.
+            h.controller.retryFallbackTranscription()
+            runCurrent()
+            assertEquals(2, h.uploads.size)
+            h.answer(200, """{"text":"world","duration_ms":200,"refined":true,"session_id":"http-1"}""")
+            runCurrent()
+            assertEquals("world", h.composer)
+            assertTrue(h.controller.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertTrue(
+                h.controller.state.value.backgroundDrainDetached,
+                "overlapping fallback write must mark draining session detached (useLegacy=$useLegacy)",
+            )
+            assertFalse(
+                h.controller.state.value.isFinishing,
+                "detached draining session must exit finishing immediately (useLegacy=$useLegacy)",
+            )
+
+            // Late frame on B is ignored and does not resurrect finishing; B's `done` clears both flags cleanly.
+            h.ws.pushText("""{"deck":"text","text":"late ignored","stable_len":0}""")
+            runCurrent()
+            assertEquals("world", h.composer)
+            assertFalse(h.controller.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            h.ws.pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertFalse(h.controller.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertFalse(h.controller.state.value.backgroundDrainDetached, "useLegacy=$useLegacy")
+            assertFalse(h.controller.state.value.isFinishing, "useLegacy=$useLegacy")
+        }
+    }
+
     // ---------------------------------------------------------------------
     // Fakes
     // ---------------------------------------------------------------------
@@ -1542,6 +1627,8 @@ class VoiceDictationHttpFallbackTest {
         minRecordingMs: Long = 0L,
         deadMicSilenceMs: Long = 0L,
         audioStallTimeoutMs: Long = VOICE_DICTATION_DEFAULT_AUDIO_STALL_MS,
+        stopDrainTimeoutMs: Long? = null,
+        useLegacyController: Boolean = false,
     ) {
         val gateCache: VoiceDictationHttpFallbackGateCache =
             gateCache ?: VoiceDictationHttpFallbackGateCache().apply {
@@ -1594,6 +1681,8 @@ class VoiceDictationHttpFallbackTest {
                 minRecordingMs = minRecordingMs,
                 deadMicSilenceMs = deadMicSilenceMs,
                 audioStallTimeoutMs = audioStallTimeoutMs,
+                stopDrainTimeoutMs = stopDrainTimeoutMs,
+                useLegacyController = useLegacyController,
             )
 
         fun answer(status: Int, body: String) {

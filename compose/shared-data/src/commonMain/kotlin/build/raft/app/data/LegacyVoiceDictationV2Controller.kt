@@ -928,6 +928,8 @@ internal class LegacyVoiceDictationV2Controller(
                         audioLevel = 0f,
                         error = null,
                         durationWarning = null,
+                        backgroundDrainDetached =
+                            if (backgroundSession != null) stateFlow.value.backgroundDrainDetached else false,
                         provisionalRange = if (backgroundSession != null) stateFlow.value.provisionalRange else null,
                     )
             } else {
@@ -980,6 +982,7 @@ internal class LegacyVoiceDictationV2Controller(
                         error = null,
                         durationWarning = null,
                         hasBackgroundDrain = true,
+                        backgroundDrainDetached = session.span.ignoreSubsequentText,
                         keptRecordings = stateFlow.value.keptRecordings + 1,
                         provisionalRange = if (session.span.ignoreSubsequentText) null else session.span.lastProvisionalRange,
                     )
@@ -1207,8 +1210,16 @@ internal class LegacyVoiceDictationV2Controller(
             if (bg != null) {
                 hasLiveSession = true
                 bg.span.onUserEditedComposer(currentComposerText, selectionStart, selectionEnd)
-                if (bg.span.ignoreSubsequentText && activeSession == null && stateFlow.value.provisionalRange != null) {
-                    stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+                if (
+                    bg.span.ignoreSubsequentText &&
+                    activeSession == null &&
+                    (stateFlow.value.provisionalRange != null || !stateFlow.value.backgroundDrainDetached)
+                ) {
+                    stateFlow.value =
+                        stateFlow.value.copy(
+                            provisionalRange = null,
+                            backgroundDrainDetached = true,
+                        )
                 }
             }
         }
@@ -1983,7 +1994,15 @@ internal class LegacyVoiceDictationV2Controller(
                     ) ?: return VoiceDictationFallbackResult.DiscardedUserEdited
                 notifyOtherDictationSpansLocked(writer = ctx.span, composerText = applied.composerText)
                 if (activeSession == null) {
-                    stateFlow.value = stateFlow.value.copy(lastUpdate = applied, provisionalRange = null)
+                    val bgDetached =
+                        stateFlow.value.hasBackgroundDrain &&
+                            backgroundSession?.span?.ignoreSubsequentText == true
+                    stateFlow.value =
+                        stateFlow.value.copy(
+                            lastUpdate = applied,
+                            provisionalRange = null,
+                            backgroundDrainDetached = stateFlow.value.backgroundDrainDetached || bgDetached,
+                        )
                 }
                 applied
             }
@@ -3023,6 +3042,7 @@ internal class LegacyVoiceDictationV2Controller(
                         stateFlow.value =
                             stateFlow.value.copy(
                                 hasBackgroundDrain = false,
+                                backgroundDrainDetached = false,
                                 provisionalRange = if (activeSession == null) null else stateFlow.value.provisionalRange,
                             )
                     }
@@ -3119,6 +3139,7 @@ internal class LegacyVoiceDictationV2Controller(
                             base =
                                 stateFlow.value.copy(
                                     hasBackgroundDrain = false,
+                                    backgroundDrainDetached = false,
                                     provisionalRange = if (activeSession == null) null else stateFlow.value.provisionalRange,
                                 ),
                             error = error,
@@ -3296,6 +3317,7 @@ internal class LegacyVoiceDictationV2Controller(
                             durationWarning = null,
                             lastUpdate = discardUpdate ?: stateFlow.value.lastUpdate,
                             hasBackgroundDrain = false,
+                            backgroundDrainDetached = false,
                             awaitingSubmitFinal = false,
                             provisionalRange = null,
                         )
@@ -3303,11 +3325,13 @@ internal class LegacyVoiceDictationV2Controller(
             } else if (
                 stateFlow.value.awaitingSubmitFinal ||
                 stateFlow.value.hasBackgroundDrain ||
+                stateFlow.value.backgroundDrainDetached ||
                 stateFlow.value.provisionalRange != null
             ) {
                 stateFlow.value =
                     stateFlow.value.copy(
                         hasBackgroundDrain = false,
+                        backgroundDrainDetached = false,
                         awaitingSubmitFinal = false,
                         provisionalRange = null,
                     )

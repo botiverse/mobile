@@ -164,7 +164,7 @@ internal fun resolveActiveVoiceDictationProvisionalRange(
     activeText: CharSequence,
     imeComposing: Boolean = false,
 ): VoiceDictationTextRange? {
-    if (imeComposing || (!state.isActive && !state.hasBackgroundDrain)) return null
+    if (imeComposing || (!state.isActive && (!state.hasBackgroundDrain || state.backgroundDrainDetached))) return null
     val rawRange = state.provisionalRange ?: return null
     val lastUpdate = state.lastUpdate
     if (lastUpdate != null && !voiceDictationTextMatches(lastUpdate.composerText, activeText)) {

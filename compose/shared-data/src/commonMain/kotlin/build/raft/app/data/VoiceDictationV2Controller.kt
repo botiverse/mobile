@@ -848,6 +848,13 @@ data class VoiceDictationV2State(
     /** True while a stopped session is draining post-stop final/refined snapshots in the background. */
     val hasBackgroundDrain: Boolean = false,
     /**
+     * True once the current post-stop background drain has detached from the composer due to a
+     * manual user edit (`ignoreSubsequentText == true`), so incoming post-stop transcripts are
+     * ignored and [isFinishing] exits immediately without waiting for server `done`
+     * (`slock#20444`, `#triage:#1023`).
+     */
+    val backgroundDrainDetached: Boolean = false,
+    /**
      * How many stops this controller kept (drained for text) rather than dropped, including a stop
      * the server makes (the duration cap, or the stream completing while live): an ignored short
      * tap, a stop before the mic came up, a failure and a cancel leave it as it was. The push-to-talk stop
@@ -891,16 +898,22 @@ data class VoiceDictationV2State(
     }
 
     /**
-     * True while a just-stopped dictation session is draining in the background with an active
-     * uncommitted composing underline ([provisionalRange]), or while a conditional short-wait
-     * submit flush ([awaitingSubmitFinal]) is in flight (`#proj-mobile:#532`, `#wg-live:#71`).
+     * True while a just-stopped dictation session is draining in the background waiting for server
+     * `done` (unless detached by a manual user edit, [backgroundDrainDetached]), or while a
+     * conditional short-wait submit flush ([awaitingSubmitFinal]) is in flight
+     * (`#proj-mobile:#532`, `#wg-live:#71`, `slock#20444`, `#triage:#1023`).
+     *
+     * Intentionally not gated on [hasVisibleProvisionalRange]: an intermediate settled/refined
+     * snapshot clears [provisionalRange] (removing the dashed underline on that sentence) while
+     * keeping [isFinishing] active until the server stream actually finishes (`{"deck":"done"}`),
+     * so multi-sentence drains and resumed replays never flip the mic button to idle before
+     * trailing utterances arrive.
      */
     val isFinishing: Boolean
         get() {
             if (isActive) return false
             if (awaitingSubmitFinal) return true
-            if (!hasBackgroundDrain) return false
-            return hasVisibleProvisionalRange()
+            return hasBackgroundDrain && !backgroundDrainDetached
         }
 
     /**
@@ -1404,6 +1417,7 @@ class VoiceDictationV2Controller(
                     durationWarning = null,
                     reconnecting = false,
                     hasBackgroundDrain = false,
+                    backgroundDrainDetached = false,
                     awaitingSubmitFinal = false,
                     provisionalRange = null,
                 )
@@ -1458,6 +1472,7 @@ class VoiceDictationV2Controller(
                     reconnecting = false,
                     lastUpdate = discardUpdate ?: stateFlow.value.lastUpdate,
                     hasBackgroundDrain = false,
+                    backgroundDrainDetached = false,
                     awaitingSubmitFinal = false,
                     provisionalRange = null,
                 )
@@ -1496,8 +1511,15 @@ class VoiceDictationV2Controller(
                         if (submitFlushAppKey != null && submitFlushAppKey == bgKey) {
                             cancelPendingSubmitFlush = true
                         }
-                        if (activeAppKey == null && stateFlow.value.provisionalRange != null) {
-                            stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+                        if (
+                            activeAppKey == null &&
+                            (stateFlow.value.provisionalRange != null || !stateFlow.value.backgroundDrainDetached)
+                        ) {
+                            stateFlow.value =
+                                stateFlow.value.copy(
+                                    provisionalRange = null,
+                                    backgroundDrainDetached = true,
+                                )
                         }
                     }
                 }
@@ -1756,7 +1778,15 @@ class VoiceDictationV2Controller(
                             ) ?: return DictationApplyResult.DiscardedUserEdited
                         notifyOtherDictationSpansLocked(writer = tag.span, composerText = applied.composerText)
                         if (activeAppKey == null) {
-                            stateFlow.value = stateFlow.value.copy(lastUpdate = applied, provisionalRange = null)
+                            val bgDetached =
+                                stateFlow.value.hasBackgroundDrain &&
+                                    backgroundAppKey?.let(sessionsByKey::get)?.span?.ignoreSubsequentText == true
+                            stateFlow.value =
+                                stateFlow.value.copy(
+                                    lastUpdate = applied,
+                                    provisionalRange = null,
+                                    backgroundDrainDetached = stateFlow.value.backgroundDrainDetached || bgDetached,
+                                )
                         }
                         applied
                     }
@@ -1877,6 +1907,8 @@ class VoiceDictationV2Controller(
                                 error = null,
                                 durationWarning = null,
                                 reconnecting = false,
+                                backgroundDrainDetached =
+                                    if (backgroundAppKey != null) stateFlow.value.backgroundDrainDetached else false,
                                 provisionalRange = if (backgroundAppKey != null) stateFlow.value.provisionalRange else null,
                             )
                     } else {
@@ -1889,7 +1921,8 @@ class VoiceDictationV2Controller(
                         activeAppKey = null
                         backgroundAppKey = event.key
                         submitFlushAppKey = if (event.forSubmitFlush) event.key else null
-                        val provisional = tag?.span?.let { if (it.ignoreSubsequentText) null else it.lastProvisionalRange }
+                        val detached = event.hasBackgroundDrain && tag?.span?.ignoreSubsequentText == true
+                        val provisional = if (detached) null else tag?.span?.lastProvisionalRange
                         stateFlow.value =
                             stateFlow.value.copy(
                                 phase = VoiceDictationV2Phase.Idle,
@@ -1898,6 +1931,7 @@ class VoiceDictationV2Controller(
                                 durationWarning = null,
                                 reconnecting = false,
                                 hasBackgroundDrain = event.hasBackgroundDrain,
+                                backgroundDrainDetached = detached,
                                 awaitingSubmitFinal = event.forSubmitFlush,
                                 keptRecordings =
                                     if (event.forSubmitFlush) {
@@ -1990,6 +2024,7 @@ class VoiceDictationV2Controller(
                                 stateFlow.value =
                                     stateFlow.value.copy(
                                         hasBackgroundDrain = false,
+                                        backgroundDrainDetached = false,
                                         awaitingSubmitFinal = false,
                                         provisionalRange = if (activeAppKey == null) null else stateFlow.value.provisionalRange,
                                     )
@@ -1999,6 +2034,7 @@ class VoiceDictationV2Controller(
                                         base =
                                             stateFlow.value.copy(
                                                 hasBackgroundDrain = false,
+                                                backgroundDrainDetached = false,
                                                 provisionalRange = if (activeAppKey == null) null else stateFlow.value.provisionalRange,
                                             ),
                                         error = v2Error,
@@ -2057,6 +2093,7 @@ class VoiceDictationV2Controller(
                             stateFlow.value =
                                 stateFlow.value.copy(
                                     hasBackgroundDrain = false,
+                                    backgroundDrainDetached = false,
                                     awaitingSubmitFinal = false,
                                     provisionalRange = if (activeAppKey == null) null else stateFlow.value.provisionalRange,
                                 )
@@ -2099,12 +2136,14 @@ class VoiceDictationV2Controller(
                                 durationWarning = null,
                                 reconnecting = false,
                                 hasBackgroundDrain = false,
+                                backgroundDrainDetached = false,
                                 awaitingSubmitFinal = false,
                                 provisionalRange = null,
                             )
                     } else if (
                         stateFlow.value.awaitingSubmitFinal ||
                         stateFlow.value.hasBackgroundDrain ||
+                        stateFlow.value.backgroundDrainDetached ||
                         stateFlow.value.provisionalRange != null ||
                         stateFlow.value.reconnecting
                     ) {
@@ -2112,6 +2151,7 @@ class VoiceDictationV2Controller(
                             stateFlow.value.copy(
                                 reconnecting = false,
                                 hasBackgroundDrain = false,
+                                backgroundDrainDetached = false,
                                 awaitingSubmitFinal = false,
                                 provisionalRange = null,
                             )
