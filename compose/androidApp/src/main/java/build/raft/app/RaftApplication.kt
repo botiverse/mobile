@@ -174,7 +174,13 @@ class RaftApplication : Application() {
             channel = effectiveHandsChannel,
             clientKey = BuildConfig.HANDS_CLIENT_KEY,
             // ANRs are filed with the hung build, read from each exit's RaftBuildStamp.
+            // `captureAnrStacks = true` (hands-android-sdk 0.17.0, #proj-mobile-release:#93/#94)
+            // stores a foreground >5s main-thread stall stack under noBackupFilesDir/hands-anr-stacks/
+            // and attaches it only when the next launch sees a confirmed REASON_ANR exit without a
+            // system trace (e.g. Samsung OEMs). Uploads remain gated by RaftHandsLaunchUploads.
+            // Keep UpdateChecker's `dexMetadataInstallEnabled` at its default false (#proj-mobile-release:#88).
             captureAnrs = true,
+            captureAnrStacks = true,
             // RAFT_PRIVACY_MODE: the SDK records as before, but its launch uploads (device ping,
             // crashes, ANRs, native crashes) are run by RaftHandsLaunchUploads, only once every
             // signed-in server answered privacy mode off. Release-health sessions (sent to Hands as
