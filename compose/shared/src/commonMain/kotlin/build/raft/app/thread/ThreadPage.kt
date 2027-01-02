@@ -368,33 +368,11 @@ internal const val ThreadComposerMentionActionFadeDelayMs = 450L
 internal const val ThreadComposerMentionActionRemoveDelayMs = 750L
 private const val ThreadMarkdownAttachmentPreviewMaxChars = 80_000
 internal const val ThreadLocalizedFeedbackPlaceholder = "__RAFT_VALUE__"
-internal const val ThreadRelativeTimestampSlotWidthDp = 112f
 
 // task #387: when the channel initial-access lookup finds the home store still loading, it may
 // await the in-flight home load this long before falling back to a direct repository fetch.
 // Kept below ThreadInitialAccessLookupTimeoutMillis (1000ms) so the outer race retains headroom.
 private const val ThreadHomeSnapshotAwaitTimeoutMs = 800L
-
-internal data class ThreadSystemMessageTimestampLayoutSpec(
-    val reserveFullMetadataGutter: Boolean,
-    val maxWidthDp: Float
-)
-
-internal fun threadSystemMessageTimestampLayoutSpec(): ThreadSystemMessageTimestampLayoutSpec =
-    ThreadSystemMessageTimestampLayoutSpec(
-        reserveFullMetadataGutter = false,
-        maxWidthDp = ThreadRelativeTimestampSlotWidthDp
-    )
-
-// The header and forward-bundle timestamps size to the rendered label instead
-// of reserving the whole relative-time slot: a reserved gutter starves the
-// sender subtitle's flexible width and leaves a blank band left of the time
-// (task #1014), while the slot constant still bounds the widest live label.
-internal fun threadMessageHeaderTimestampLayoutSpec(): ThreadSystemMessageTimestampLayoutSpec =
-    ThreadSystemMessageTimestampLayoutSpec(
-        reserveFullMetadataGutter = false,
-        maxWidthDp = ThreadRelativeTimestampSlotWidthDp
-    )
 
 internal val ThreadLocalSendNextId = ThreadLocalSendIdGenerator()
 

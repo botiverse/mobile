@@ -59,8 +59,6 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
@@ -167,7 +165,6 @@ internal fun ThreadSystemMessageRow(
         return
     }
     var expanded by remember(message.id) { mutableStateOf(false) }
-    val timestampLayout = remember { threadSystemMessageTimestampLayoutSpec() }
     // Structured system notices (channel-announcement, task-amend, task-assignment claim/release/
     // unassign, task-status, delivery-hold-notice, system-notice) and legacy three-line migration
     // notices, in the reader's language; stored text is shown verbatim otherwise (#proj-mobile:#644).
@@ -253,6 +250,9 @@ internal fun ThreadSystemMessageRow(
         horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.Top
     ) {
+        // Align with web raft-ui SystemMessageTime (`shrink-0 whitespace-nowrap`): size naturally to
+        // the full timestamp so cross-year labels never clip while the weighted system body wraps
+        // beside it (#wg-mobile-feedback:#404).
         RaftRelativeTimestampText(
             value = timestampValue,
             displayGroup = RaftTimestampDisplayGroup.Conversation,
@@ -260,13 +260,8 @@ internal fun ThreadSystemMessageRow(
             color = ThreadSystemMessageTimeColor,
             textAlign = TextAlign.End,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            modifier =
-                if (timestampLayout.reserveFullMetadataGutter) {
-                    Modifier.width(timestampLayout.maxWidthDp.dp)
-                } else {
-                    Modifier.widthIn(max = timestampLayout.maxWidthDp.dp).wrapContentWidth()
-                }
         )
         if (rowLinkAction != null) {
             RaftTextLink(
@@ -1115,6 +1110,10 @@ internal fun ThreadMessageAuthorSubtitle(
     )
 }
 
+// Align with web raft-ui MessageItemTime (`shrink-0 whitespace-nowrap`): size naturally to the full
+// timestamp (including cross-year 24h/12h labels such as `2026/12/30 20:35` or `12/30/2026 11:59 PM`)
+// instead of capping at a fixed width; ThreadMessageHeaderRow's weighted sender cluster absorbs
+// narrow-width truncation (#wg-mobile-feedback:#404).
 @Composable
 internal fun ThreadMessageTimestampLabel(
     timestampLabel: String,
@@ -1131,16 +1130,10 @@ internal fun ThreadMessageTimestampLabel(
             ),
         color = RaftColor.ForegroundHint,
         maxLines = 1,
+        softWrap = false,
         overflow = TextOverflow.Ellipsis,
         textAlign = TextAlign.End,
-        modifier = modifier.then(threadMessageHeaderTimestampLayoutSpec().toTimestampModifier()),
+        modifier = modifier,
         onToggle = onToggle
     )
 }
-
-private fun ThreadSystemMessageTimestampLayoutSpec.toTimestampModifier(): Modifier =
-    if (reserveFullMetadataGutter) {
-        Modifier.width(maxWidthDp.dp)
-    } else {
-        Modifier.widthIn(max = maxWidthDp.dp).wrapContentWidth()
-    }
