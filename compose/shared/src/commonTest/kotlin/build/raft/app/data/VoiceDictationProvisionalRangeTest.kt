@@ -23,6 +23,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
@@ -226,7 +227,7 @@ class VoiceDictationProvisionalRangeTest {
         assertEquals(VoiceDictationTextRange(7, 18), controller.state.value.provisionalRange)
 
         // Non-blocking stop returns foreground to Idle immediately while RETAINING provisionalRange
-        // and entering `isFinishing` throughout background refinement until a settled/refined snapshot or drain completion.
+        // and entering `isFinishing` throughout background refinement until server `done` (or manual user edit).
         controller.stop()
         runCurrent()
         assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
@@ -242,13 +243,14 @@ class VoiceDictationProvisionalRangeTest {
         assertEquals(VoiceDictationTextRange(7, 25), controller.state.value.provisionalRange)
         assertTrue(controller.state.value.isFinishing)
 
-        // Settled/refined post-stop snapshot (stable_len == text.length) clears provisionalRange AND
-        // exits `isFinishing` on the exact same frame, even before `done` arrives.
+        // Settled/refined post-stop snapshot (stable_len == text.length) clears provisionalRange
+        // immediately while keeping `isFinishing` active until `{"deck":"done"}` arrives (`slock#20444`).
         ws1.pushText("""{"deck":"text","text":"team ship today please.","stable_len":23,"refined":true}""")
         runCurrent()
         assertEquals("Hi team ship today please.", updates1.last().composerText)
         assertNull(controller.state.value.provisionalRange)
-        assertFalse(controller.state.value.isFinishing)
+        assertTrue(controller.state.value.hasBackgroundDrain)
+        assertTrue(controller.state.value.isFinishing)
 
         ws1.pushText("""{"deck":"done"}""")
         runCurrent()
@@ -322,16 +324,22 @@ class VoiceDictationProvisionalRangeTest {
         cBgEdit.stop()
         runCurrent()
         assertEquals(VoiceDictationTextRange(0, 14), cBgEdit.state.value.provisionalRange)
-        // Programmatic echo preserves underline; genuine manual edit clears it immediately.
+        assertTrue(cBgEdit.state.value.isFinishing)
+        // Programmatic echo preserves underline and finishing; genuine manual edit clears both immediately.
         cBgEdit.onUserEditedComposer("post stop edit")
         assertEquals(VoiceDictationTextRange(0, 14), cBgEdit.state.value.provisionalRange)
+        assertTrue(cBgEdit.state.value.isFinishing)
         cBgEdit.onUserEditedComposer("post stop edit!")
         assertNull(cBgEdit.state.value.provisionalRange)
+        assertTrue(cBgEdit.state.value.backgroundDrainDetached)
+        assertFalse(cBgEdit.state.value.isFinishing)
         wsBgEdit.pushText("""{"deck":"text","text":"post stop edit refined","stable_len":0}""")
         runCurrent()
         assertNull(cBgEdit.state.value.provisionalRange)
+        assertFalse(cBgEdit.state.value.isFinishing)
         cBgEdit.cancel()
         runCurrent()
+        assertFalse(cBgEdit.state.value.backgroundDrainDetached)
 
         val wsBgSubmit = FakeWsSession()
         val cBgSubmit =
@@ -712,7 +720,7 @@ class VoiceDictationProvisionalRangeTest {
     }
 
     @Test
-    fun visualStateAndIsFinishingStayInExactSyncWithComposingUnderline() {
+    fun visualStateAndIsFinishingWaitForDoneWhileUnderlineTracksProvisionalRange() {
         val sampleUpdate =
             VoiceDictationComposerUpdate(
                 composerText = "Ship it today",
@@ -756,21 +764,32 @@ class VoiceDictationProvisionalRangeTest {
         assertEquals(VoiceDictationButtonVisualState.Finishing, resolveVoiceDictationButtonVisualState(finishing))
         assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(finishing, disabled = true))
 
-        // Clearing provisionalRange while background drain is still closing exits finishing immediately.
+        // Clearing provisionalRange on a settled sentence while background drain awaits server `done`
+        // clears the underline while keeping `isFinishing` active (`slock#20444`, `#triage:#1023`).
         val finalizedBeforeDone = finishing.copy(provisionalRange = null)
-        assertFalse(finalizedBeforeDone.isFinishing)
+        assertTrue(finalizedBeforeDone.isFinishing)
         assertNull(resolveActiveVoiceDictationProvisionalRange(finalizedBeforeDone, "Ship it today"))
-        assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(finalizedBeforeDone))
+        assertEquals(VoiceDictationButtonVisualState.Finishing, resolveVoiceDictationButtonVisualState(finalizedBeforeDone))
 
-        // Whitespace-only provisional range trims to null underline -> not finishing.
+        // Whitespace-only provisional range trims to null underline while background drain still signals finishing.
         val whitespaceOnly =
             finishing.copy(
                 lastUpdate = sampleUpdate.copy(composerText = "Ship   ", provisionalRange = VoiceDictationTextRange(4, 7)),
                 provisionalRange = VoiceDictationTextRange(4, 7),
             )
-        assertFalse(whitespaceOnly.isFinishing)
+        assertTrue(whitespaceOnly.isFinishing)
         assertNull(resolveActiveVoiceDictationProvisionalRange(whitespaceOnly, "Ship   "))
-        assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(whitespaceOnly))
+        assertEquals(VoiceDictationButtonVisualState.Finishing, resolveVoiceDictationButtonVisualState(whitespaceOnly))
+
+        // Detaching the background drain via manual user edit exits finishing and suppresses any underline.
+        val detachedByUserEdit = finishing.copy(provisionalRange = null, backgroundDrainDetached = true)
+        assertFalse(detachedByUserEdit.isFinishing)
+        assertNull(resolveActiveVoiceDictationProvisionalRange(detachedByUserEdit, "Ship it today"))
+        assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(detachedByUserEdit))
+        val syntheticDetachedWithRange = finishing.copy(backgroundDrainDetached = true)
+        assertFalse(syntheticDetachedWithRange.isFinishing)
+        assertNull(resolveActiveVoiceDictationProvisionalRange(syntheticDetachedWithRange, "Ship it today"))
+        assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(syntheticDetachedWithRange))
 
         // Weak-network fallback upload and error states never invent an extra finishing ring state.
         val fallbackUploading =
@@ -807,6 +826,307 @@ class VoiceDictationProvisionalRangeTest {
         assertEquals(VoiceDictationActiveCircleSize, listening.diameter)
         assertEquals(RaftPressSurface.Sticker, listening.surface)
         assertEquals(RaftHoverTier.None, listening.hoverTier)
+    }
+
+    @Test
+    fun postStopFinishingWaitsForServerDoneAcrossMultiSentenceDrains() = runTest {
+        for (useLegacy in listOf(false, true)) {
+            val ws = FakeWsSession()
+            val updates = mutableListOf<VoiceDictationComposerUpdate>()
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(defaultPermitOutcome()),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeRecorder() },
+                    stopPostRollMs = 0L,
+                    useLegacyController = useLegacy,
+                )
+
+            controller.start(serverId = "srv-1", baseText = "", onComposerUpdate = { updates += it })
+            runCurrent()
+            ws.pushText("""{"deck":"ready"}""")
+            ws.pushText("""{"deck":"text","text":"First sentence.","stable_len":15,"refined":true}""")
+            runCurrent()
+            assertEquals("First sentence.", updates.last().composerText)
+            assertNull(controller.state.value.provisionalRange)
+
+            // Stopping after a settled sentence still enters `isFinishing` while trailing utterances drain.
+            controller.stop()
+            runCurrent()
+            assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+            assertTrue(controller.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertNull(controller.state.value.provisionalRange)
+            assertTrue(controller.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            // Sentence 2 finalizes after stop (clearing provisionalRange), followed by a no-op settled refresh:
+            // `isFinishing` MUST remain true until `{"deck":"done"}` arrives (`slock#20444`, `#triage:#1023`).
+            ws.pushText("""{"deck":"text","text":"First sentence. Second sentence.","stable_len":32,"refined":true}""")
+            runCurrent()
+            assertEquals("First sentence. Second sentence.", updates.last().composerText)
+            assertNull(controller.state.value.provisionalRange)
+            assertTrue(controller.state.value.isFinishing, "intermediate settled sentence must stay finishing (useLegacy=$useLegacy)")
+
+            ws.pushText("""{"deck":"text","text":"First sentence. Second sentence.","stable_len":32}""")
+            runCurrent()
+            assertNull(controller.state.value.provisionalRange)
+            assertTrue(controller.state.value.isFinishing, "no-op settled refresh must stay finishing (useLegacy=$useLegacy)")
+
+            // Trailing sentence 3 arrives during drain, sets provisionalRange, then refines.
+            ws.pushText("""{"deck":"text","text":"First sentence. Second sentence. Third sentence","stable_len":32}""")
+            runCurrent()
+            assertEquals("First sentence. Second sentence. Third sentence", updates.last().composerText)
+            assertEquals(VoiceDictationTextRange(32, 47), controller.state.value.provisionalRange)
+            assertTrue(controller.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            ws.pushText("""{"deck":"text","text":"First sentence. Second sentence. Third sentence.","stable_len":48,"refined":true}""")
+            runCurrent()
+            assertEquals("First sentence. Second sentence. Third sentence.", updates.last().composerText)
+            assertNull(controller.state.value.provisionalRange)
+            assertTrue(controller.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            ws.pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertFalse(controller.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertFalse(controller.state.value.backgroundDrainDetached, "useLegacy=$useLegacy")
+            assertFalse(controller.state.value.isFinishing, "useLegacy=$useLegacy")
+            assertNull(controller.state.value.provisionalRange)
+            assertEquals("First sentence. Second sentence. Third sentence.", updates.last().composerText)
+        }
+    }
+
+    @Test
+    fun postStopManualEditAfterIntermediateSettleAndPreStopDetachExitFinishingCleanly() = runTest {
+        for (useLegacy in listOf(false, true)) {
+            // 1. Intermediate sentence settles (`provisionalRange == null`, `isFinishing == true`),
+            //    then user edits composer manually -> exits `isFinishing` immediately & ignores trailing frames.
+            val ws1 = FakeWsSession()
+            val updates1 = mutableListOf<VoiceDictationComposerUpdate>()
+            val c1 =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(defaultPermitOutcome()),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws1 },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeRecorder() },
+                    stopPostRollMs = 0L,
+                    useLegacyController = useLegacy,
+                )
+            c1.start(serverId = "srv-1", baseText = "", onComposerUpdate = { updates1 += it })
+            runCurrent()
+            ws1.pushText("""{"deck":"ready"}""")
+            ws1.pushText("""{"deck":"text","text":"First draft","stable_len":0}""")
+            runCurrent()
+            c1.stop()
+            runCurrent()
+            ws1.pushText("""{"deck":"text","text":"First sentence.","stable_len":15,"refined":true}""")
+            runCurrent()
+            assertNull(c1.state.value.provisionalRange)
+            assertTrue(c1.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            c1.onUserEditedComposer("First sentence. Manual note")
+            assertTrue(c1.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertTrue(c1.state.value.backgroundDrainDetached, "useLegacy=$useLegacy")
+            assertFalse(c1.state.value.isFinishing, "manual edit must exit finishing even when provisionalRange is already null (useLegacy=$useLegacy)")
+
+            // Late trailing sentence from the server is ignored and never resurrects finishing or underline.
+            val countBeforeLate = updates1.size
+            ws1.pushText("""{"deck":"text","text":"First sentence. Late trailing words","stable_len":15}""")
+            runCurrent()
+            assertEquals(countBeforeLate, updates1.size)
+            assertNull(c1.state.value.provisionalRange)
+            assertFalse(c1.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            ws1.pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertFalse(c1.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertFalse(c1.state.value.backgroundDrainDetached, "useLegacy=$useLegacy")
+            assertFalse(c1.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            // 2. Opaque composer reset while listening sets ignoreSubsequentText before stop() ->
+            //    stopping must NOT spin in `isFinishing` since all drained frames will be ignored.
+            val ws2 = FakeWsSession()
+            val c2 =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(defaultPermitOutcome()),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws2 },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeRecorder() },
+                    stopPostRollMs = 0L,
+                    useLegacyController = useLegacy,
+                )
+            c2.start(serverId = "srv-1", baseText = "", onComposerUpdate = {})
+            runCurrent()
+            ws2.pushText("""{"deck":"ready"}""")
+            ws2.pushText("""{"deck":"text","text":"Draft","stable_len":0}""")
+            runCurrent()
+            c2.onUserEditedComposer(null)
+            c2.stop()
+            runCurrent()
+            assertTrue(c2.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertTrue(c2.state.value.backgroundDrainDetached, "useLegacy=$useLegacy")
+            assertFalse(c2.state.value.isFinishing, "detached span must not spin in finishing after stop (useLegacy=$useLegacy)")
+            ws2.pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertFalse(c2.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertFalse(c2.state.value.backgroundDrainDetached, "useLegacy=$useLegacy")
+            assertFalse(c2.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            // 3. Mid-recording non-detaching inside-span edit freezes `frozenServerText` and clears
+            //    `provisionalRange` while keeping `ignoreSubsequentText == false`; stopping must still
+            //    stay in `isFinishing` across post-stop no-op/refined snapshots until `done`.
+            val ws3 = FakeWsSession()
+            val updates3 = mutableListOf<VoiceDictationComposerUpdate>()
+            val c3 =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(defaultPermitOutcome()),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws3 },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeRecorder() },
+                    stopPostRollMs = 0L,
+                    useLegacyController = useLegacy,
+                )
+            c3.start(serverId = "srv-1", baseText = "", onComposerUpdate = { updates3 += it })
+            runCurrent()
+            ws3.pushText("""{"deck":"ready"}""")
+            ws3.pushText("""{"deck":"text","text":"hello world","stable_len":0}""")
+            runCurrent()
+            c3.onUserEditedComposer("hello brave world", selectionStart = 17, selectionEnd = 17)
+            assertNull(c3.state.value.provisionalRange)
+            c3.stop()
+            runCurrent()
+            assertTrue(c3.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertFalse(c3.state.value.backgroundDrainDetached, "mid-recording edit must not detach post-stop drain (useLegacy=$useLegacy)")
+            assertTrue(c3.state.value.isFinishing, "useLegacy=$useLegacy")
+            // No-op settled snapshot of frozen prefix must not exit finishing before `done`.
+            ws3.pushText("""{"deck":"text","text":"hello world","stable_len":11,"refined":true}""")
+            runCurrent()
+            assertTrue(c3.state.value.isFinishing, "useLegacy=$useLegacy")
+            ws3.pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertFalse(c3.state.value.hasBackgroundDrain, "useLegacy=$useLegacy")
+            assertFalse(c3.state.value.isFinishing, "useLegacy=$useLegacy")
+
+            // 4. Detached-drain teardown clears `backgroundDrainDetached` across restart, drain timeout,
+            //    background error, finishForSubmit, and owner change, so a subsequent session still enters `isFinishing`.
+
+            // 4a. Restart (`start()`) while detached drain is still running
+            val restartSockets = mutableListOf<FakeWsSession>()
+            val cRestart =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(defaultPermitOutcome()),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeWsSession().also { restartSockets += it } },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeRecorder() },
+                    stopPostRollMs = 0L,
+                    useLegacyController = useLegacy,
+                )
+            cRestart.start(serverId = "srv-1", baseText = "", onComposerUpdate = {})
+            runCurrent()
+            restartSockets.last().pushText("""{"deck":"ready"}""")
+            restartSockets.last().pushText("""{"deck":"text","text":"one","stable_len":0}""")
+            runCurrent()
+            cRestart.stop()
+            runCurrent()
+            cRestart.onUserEditedComposer("one edited")
+            assertTrue(cRestart.state.value.backgroundDrainDetached)
+            cRestart.start(serverId = "srv-1", baseText = "one edited", onComposerUpdate = {})
+            runCurrent()
+            assertFalse(cRestart.state.value.backgroundDrainDetached, "restart must reset detached flag (useLegacy=$useLegacy)")
+            restartSockets.last().pushText("""{"deck":"ready"}""")
+            restartSockets.last().pushText("""{"deck":"text","text":"two","stable_len":3,"refined":true}""")
+            runCurrent()
+            cRestart.stop()
+            runCurrent()
+            assertTrue(cRestart.state.value.isFinishing, "restarted session must enter finishing (useLegacy=$useLegacy)")
+            restartSockets.last().pushText("""{"deck":"done"}""")
+            runCurrent()
+
+            // 4b. Drain timeout (`stopDrainTimeoutMs`)
+            val timeoutSockets = mutableListOf<FakeWsSession>()
+            val cTimeout =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(defaultPermitOutcome()),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeWsSession().also { timeoutSockets += it } },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeRecorder() },
+                    stopPostRollMs = 0L,
+                    stopDrainTimeoutMs = 500L,
+                    useLegacyController = useLegacy,
+                )
+            cTimeout.start(serverId = "srv-1", baseText = "", onComposerUpdate = {})
+            runCurrent()
+            timeoutSockets.last().pushText("""{"deck":"ready"}""")
+            timeoutSockets.last().pushText("""{"deck":"text","text":"slow","stable_len":0}""")
+            runCurrent()
+            cTimeout.stop()
+            runCurrent()
+            cTimeout.onUserEditedComposer("slow edited")
+            assertTrue(cTimeout.state.value.backgroundDrainDetached)
+            advanceTimeBy(500L)
+            runCurrent()
+            assertFalse(cTimeout.state.value.hasBackgroundDrain)
+            assertFalse(cTimeout.state.value.backgroundDrainDetached, "drain timeout must reset detached flag (useLegacy=$useLegacy)")
+            cTimeout.start(serverId = "srv-1", baseText = "", onComposerUpdate = {})
+            runCurrent()
+            timeoutSockets.last().pushText("""{"deck":"ready"}""")
+            timeoutSockets.last().pushText("""{"deck":"text","text":"after timeout","stable_len":13,"refined":true}""")
+            runCurrent()
+            cTimeout.stop()
+            runCurrent()
+            assertTrue(cTimeout.state.value.isFinishing, "session after drain timeout must enter finishing (useLegacy=$useLegacy)")
+            timeoutSockets.last().pushText("""{"deck":"done"}""")
+            runCurrent()
+
+            // 4c. Background stream error, 4d. finishForSubmit, 4e. onOwnerChanged
+            for (teardown in listOf("bgError", "finishForSubmit", "ownerChange")) {
+                val sockets = mutableListOf<FakeWsSession>()
+                val cTear =
+                    VoiceDictationV2Controller(
+                        permitApi = FakePermitApi(defaultPermitOutcome()),
+                        streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeWsSession().also { sockets += it } },
+                        scope = backgroundScope,
+                        audioRecorderProvider = { FakeRecorder() },
+                        stopPostRollMs = 0L,
+                        useLegacyController = useLegacy,
+                    )
+                cTear.start(serverId = "srv-1", channelId = validChannelUuid, baseText = "", onComposerUpdate = {})
+                runCurrent()
+                sockets.last().pushText("""{"deck":"ready"}""")
+                sockets.last().pushText("""{"deck":"text","text":"draft","stable_len":0}""")
+                runCurrent()
+                cTear.stop()
+                runCurrent()
+                cTear.onUserEditedComposer("draft edited")
+                assertTrue(cTear.state.value.backgroundDrainDetached)
+                when (teardown) {
+                    "bgError" -> {
+                        sockets.last().pushText("""{"deck":"error","code":"unavailable"}""")
+                        runCurrent()
+                    }
+                    "finishForSubmit" -> {
+                        cTear.finishForSubmit()
+                        runCurrent()
+                    }
+                    "ownerChange" -> {
+                        cTear.onOwnerChanged(serverId = "srv-2")
+                        runCurrent()
+                    }
+                }
+                assertFalse(cTear.state.value.hasBackgroundDrain, "$teardown (useLegacy=$useLegacy)")
+                assertFalse(cTear.state.value.backgroundDrainDetached, "$teardown (useLegacy=$useLegacy)")
+                assertFalse(cTear.state.value.isFinishing, "$teardown (useLegacy=$useLegacy)")
+                cTear.start(serverId = "srv-1", baseText = "", onComposerUpdate = {})
+                runCurrent()
+                sockets.last().pushText("""{"deck":"ready"}""")
+                sockets.last().pushText("""{"deck":"text","text":"fresh","stable_len":5,"refined":true}""")
+                runCurrent()
+                cTear.stop()
+                runCurrent()
+                assertTrue(cTear.state.value.isFinishing, "next session after $teardown must enter finishing (useLegacy=$useLegacy)")
+                sockets.last().pushText("""{"deck":"done"}""")
+                runCurrent()
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

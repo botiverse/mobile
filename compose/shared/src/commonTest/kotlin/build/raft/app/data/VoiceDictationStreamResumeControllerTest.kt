@@ -666,8 +666,22 @@ class VoiceDictationStreamResumeControllerTest {
         advanceTimeBy(300L)
         controller.stop(VoiceDictationStopReason.Button)
         runCurrent()
+        assertTrue(controller.state.value.isFinishing, "resumed drain must stay finishing until done")
+        connections[2].trySend(
+            DictationSocketEvent.Text("""{"deck":"text","text":"First resumed.","stable_len":14,"refined":true}"""),
+        )
+        runCurrent()
+        assertNull(controller.state.value.provisionalRange)
+        assertTrue(controller.state.value.isFinishing, "settled resumed replay snapshot must not exit finishing before done")
+        connections[2].trySend(
+            DictationSocketEvent.Text("""{"deck":"text","text":"First resumed. Second resumed.","stable_len":30,"refined":true}"""),
+        )
+        runCurrent()
+        assertNull(controller.state.value.provisionalRange)
+        assertTrue(controller.state.value.isFinishing)
         connections[2].trySend(DictationSocketEvent.Text("""{"deck":"done"}"""))
         runCurrent()
+        assertFalse(controller.state.value.isFinishing)
 
         val summary = assertNotNull(summaries.singleOrNull())
         assertEquals(1, summary.resumes)
