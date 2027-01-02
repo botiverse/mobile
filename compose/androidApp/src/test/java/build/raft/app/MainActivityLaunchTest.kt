@@ -344,6 +344,7 @@ class MainActivityLaunchTest {
         assertFalse(shouldPreferDefaultCustomTabs(inBrowser = false, mimeType = "application/pdf", scheme = "https"))
         assertFalse(shouldPreferDefaultCustomTabs(inBrowser = false, mimeType = null, scheme = "mailto"))
         assertFalse(shouldPreferDefaultCustomTabs(inBrowser = false, mimeType = null, scheme = "tel"))
+        assertFalse(shouldPreferDefaultCustomTabs(inBrowser = false, mimeType = null, scheme = "sms"))
         assertFalse(shouldPreferDefaultCustomTabs(inBrowser = false, mimeType = null, scheme = null))
     }
 

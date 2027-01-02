@@ -155,7 +155,7 @@ internal fun resolveRaftLinkOpenDecision(
                 RaftLinkOpenDecision(RaftLinkOpenTarget.InAppBrowser, url)
             }
         }
-        "mailto", "tel" -> {
+        "mailto", "tel", "sms" -> {
             if (url.substringAfter(':', missingDelimiterValue = "").isBlank()) {
                 rejectedLink(RaftLinkRejectReason.Invalid)
             } else {

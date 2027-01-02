@@ -30,6 +30,7 @@ class SettingsWebViewExternalLinksTest {
         assertEquals("http://localhost:3000/callback", settingsWebViewBlockedNavigationUrlOrNull(" http://localhost:3000/callback "))
         assertEquals("mailto:support@raft.build", settingsWebViewBlockedNavigationUrlOrNull("mailto:support@raft.build"))
         assertEquals("tel:+14155550100", settingsWebViewBlockedNavigationUrlOrNull("tel:+14155550100"))
+        assertEquals("sms:+12025550101", settingsWebViewBlockedNavigationUrlOrNull("sms:+12025550101"))
 
         listOf(
             "",
