@@ -114,14 +114,34 @@ class RaftLinkNavigationTest {
     }
 
     @Test
-    fun mailAndTelephoneLinksAlwaysUseTheExternalHandler() {
+    fun mailTelephoneAndSmsLinksAlwaysUseTheExternalHandler() {
         assertEquals(
-            RaftLinkOpenTarget.ExternalBrowser,
-            resolveRaftLinkOpenDecision("mailto:team@example.test", LinkOpenMode.InAppBrowser).target,
+            RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, "mailto:team@example.test"),
+            resolveRaftLinkOpenDecision("mailto:team@example.test", LinkOpenMode.InAppBrowser),
         )
         assertEquals(
-            RaftLinkOpenTarget.ExternalBrowser,
-            resolveRaftLinkOpenDecision("tel:+8613800138000", LinkOpenMode.InAppBrowser).target,
+            RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, "tel:+8613800138000"),
+            resolveRaftLinkOpenDecision("tel:+8613800138000", LinkOpenMode.InAppBrowser),
+        )
+        assertEquals(
+            RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, "sms:+12025550101"),
+            resolveRaftLinkOpenDecision("sms:+12025550101", LinkOpenMode.InAppBrowser),
+        )
+        assertEquals(
+            RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, "sms:+12025550101&body=Happy%20birthday"),
+            resolveRaftLinkOpenDecision("sms:+12025550101&body=Happy%20birthday", LinkOpenMode.InAppBrowser),
+        )
+        assertEquals(
+            RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, "sms:+12025550101?body=Happy%20birthday"),
+            resolveRaftLinkOpenDecision("sms:+12025550101?body=Happy%20birthday", LinkOpenMode.InAppBrowser),
+        )
+        assertEquals(
+            RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, "SMS:+12025550101"),
+            resolveRaftLinkOpenDecision("SMS:+12025550101", LinkOpenMode.InAppBrowser),
+        )
+        assertEquals(
+            RaftLinkOpenDecision(RaftLinkOpenTarget.Rejected, rejectReason = RaftLinkRejectReason.Invalid),
+            resolveRaftLinkOpenDecision("sms:", LinkOpenMode.InAppBrowser),
         )
     }
 
@@ -137,6 +157,7 @@ class RaftLinkNavigationTest {
                 "content://private/item",
                 "intent://open",
                 "about:blank",
+                "im:alice@example.test",
                 "custom://target",
             )
 
@@ -320,10 +341,14 @@ class RaftLinkNavigationTest {
             RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, "https://accounts.example.com/oauth"),
             navigator.open("https://accounts.example.com/oauth", RaftLinkOpenIntent.ForceExternal),
         )
-        // Non-http(s) custom schemes (mailto/tel) -> external handler.
+        // Non-http(s) custom schemes (mailto/tel/sms) -> external handler.
         assertEquals(
             RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, "mailto:team@example.test"),
             navigator.open("mailto:team@example.test"),
+        )
+        assertEquals(
+            RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, "sms:+12025550101"),
+            navigator.open("sms:+12025550101"),
         )
         // Installed Raft App entry -> Raft in-app browser stack page (even without MULTI_PROFILE).
         assertEquals(
@@ -338,6 +363,7 @@ class RaftLinkNavigationTest {
                 "system_in_app:https://docs.example.com/push",
                 "external:https://accounts.example.com/oauth",
                 "external:mailto:team@example.test",
+                "external:sms:+12025550101",
                 "entry:https://stamp.build/pulls/9|tok-split",
             ),
             opened,
